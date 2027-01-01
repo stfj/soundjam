@@ -7,6 +7,10 @@ PROGRAM="${1:?the program}"
 NAME="${2:?a name such as macos-arm64}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
+if [[ -z "$VERSION" || "$("$PROGRAM" --version)" != "Soundjam $VERSION" ]]; then
+  echo "Rebuild Soundjam for the current Cargo version before packaging." >&2
+  exit 1
+fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -31,7 +35,6 @@ else
   lipo -create "${helpers[@]}" -output "$APP/Contents/Helpers/SoundjamSpaces"
 fi
 cp "$ROOT/vendor/attodo-atproto/LICENSE" "$APP/Contents/Resources/Attodo-LICENSE.txt"
-codesign --force --sign - "$APP/Contents/Helpers/SoundjamSpaces"
 
 ICON="$WORK/Soundjam.png"
 xcrun clang -fobjc-arc -framework AppKit "$ROOT/scripts/macos-icon.m" -o "$WORK/macos-icon"
@@ -58,6 +61,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>dev.apple-music-rust.AppleMusicRust</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+  <key>DTPlatformName</key><string>macosx</string>
+  <key>DTSDKName</key><string>macosx$(xcrun --sdk macosx --show-sdk-version)</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
@@ -66,7 +72,5 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Signed without a certificate: Apple's processors refuse a program with no signature.
-codesign --force --deep --sign - "$APP"
-ditto -c -k --keepParent "$APP" "$ROOT/dist/Soundjam-$NAME.zip"
-ls -l "$ROOT/dist"
+bash "$ROOT/scripts/notarize-macos.sh" "$APP" "$ROOT/dist/Soundjam-$NAME.zip"
+shasum -a 256 "$ROOT/dist/Soundjam-$NAME.zip"

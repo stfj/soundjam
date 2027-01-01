@@ -109,16 +109,24 @@ jobs:
         if: steps.appimage.outcome == 'failure'
         run: rm -f dist/*.AppImage
 
-      - name: Package for macOS
+      - name: Check macOS build
         if: runner.os == 'macOS'
-        run: |
-          "target/${{ matrix.target }}/release/apple-music-rust" --version
-          bash scripts/package-macos.sh "target/${{ matrix.target }}/release/apple-music-rust" "${{ matrix.name }}"
+        run: '"target/${{ matrix.target }}/release/apple-music-rust" --version'
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      # Packaging requires a signing identity in Keychain and an authorized Xcode account.
+      - name: Package and notarize for macOS
+        id: mac
+        if: runner.os == 'macOS' && vars.SOUNDJAM_TEAM_ID != '' && vars.SOUNDJAM_SIGNING_IDENTITY != ''
+        env:
+          SOUNDJAM_TEAM_ID: ${{ vars.SOUNDJAM_TEAM_ID }}
+          SOUNDJAM_SIGNING_IDENTITY: ${{ vars.SOUNDJAM_SIGNING_IDENTITY }}
+        run: bash scripts/package-macos.sh "target/${{ matrix.target }}/release/apple-music-rust" "${{ matrix.name }}"
+
+      - if: runner.os != 'macOS' || steps.mac.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.name }}
-          path: dist/*
+          path: ${{ runner.os == 'macOS' && format('dist/Soundjam-{0}.zip', matrix.name) || 'dist/*' }}
           if-no-files-found: error
 
   # The package for Arch Linux is the .deb put together again by makepkg.

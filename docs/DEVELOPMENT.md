@@ -8,6 +8,7 @@ How apple-music-rust is built, configured and organised. For what the app does, 
 > documentation and can change without notice.
 
 - [Build and run](#build-and-run)
+- [Mac releases](#mac-releases)
 - [Apple TV (beta)](#apple-tv-beta)
 - [Artist release alerts](#artist-release-alerts)
 - [Command line](#command-line)
@@ -72,6 +73,41 @@ tvOS has no secure credential storage backend in this build, so account sign-in 
 complete. tvOS may empty the app's caches while the app is closed. Music videos, moving covers,
 the clipboard and in-app updates are unavailable. `vendor/` holds local copies of libraries
 that leave tvOS out.
+
+## Mac releases
+
+Sign in to Xcode with access to the team's cloud-managed Developer ID signing
+certificate. Run `security find-identity -v -p codesigning` and copy the 40-character
+fingerprint for your Apple Development certificate. Save it and the corresponding
+10-character team ID in the local checkout. Keep private keys and credentials in
+Keychain.
+
+```bash
+git config --local soundjam.teamID '<team ID>'
+git config --local soundjam.signingIdentity '<certificate fingerprint>'
+```
+
+To build the Apple Silicon release, run these commands from the repository root.
+
+```bash
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p am-app --target aarch64-apple-darwin &&
+  bash scripts/package-macos.sh target/aarch64-apple-darwin/release/apple-music-rust "$version-macos-arm64" &&
+  (cd dist && shasum -a 256 "Soundjam-$version-macos-arm64.zip" > SHA256SUMS.txt)
+```
+
+The packager submits the app and its Friends helper to Apple through Xcode.
+It waits for notarization and exports the app with a stapled ticket. It extracts
+the ZIP and checks both Developer ID signatures, team, hardened runtime, secure
+timestamps, ticket and Gatekeeper before writing the ZIP to `dist/`. If any step
+fails, stop and resolve it before publishing. Only upload the new ZIP and its
+matching checksum file.
+
+`SOUNDJAM_TEAM_ID` and `SOUNDJAM_SIGNING_IDENTITY` override the local settings.
+GitHub-hosted Mac runners run a build and version check. Packaging also requires
+a Mac with the signing identity and Xcode account configured. For a Mac-only
+release, use a numeric version tag without the `v` prefix to keep the separate
+multi-platform workflow from running.
 
 ## Updates
 
