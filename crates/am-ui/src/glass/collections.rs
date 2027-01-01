@@ -351,6 +351,14 @@ impl GlassApp {
             self.open_assistant(vec![track.clone()]);
             close(ui);
         }
+        if cfg!(target_os = "macos")
+            && ui
+                .add(MenuItem::new("Share with Friends…").icon(Icon::Mail))
+                .clicked()
+        {
+            self.share_music(crate::friends::Music::song(track));
+            close(ui);
+        }
         let current = queued.is_none() && app.now_playing().is_some_and(|now| now.id == track.id);
         if current {
             let playing = app.transport_state() == am_audio::Transport::Playing;

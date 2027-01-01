@@ -252,6 +252,38 @@ impl GlassApp {
                 self.open_assistant(tracks.to_vec());
                 close(ui);
             }
+            if cfg!(target_os = "macos") && item(ui, "Share with Friends…", Icon::Mail) {
+                use crate::friends::{Kind, Music};
+                let (kind, by, catalog) = if album {
+                    let artist = app
+                        .detail_album
+                        .as_ref()
+                        .map(|a| a.artist.as_str())
+                        .or_else(|| tracks.first().map(|t| t.artist.as_str()))
+                        .unwrap_or("");
+                    let catalog = if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                        Some(id.to_string())
+                    } else {
+                        complete_album(app)
+                    };
+                    (Kind::Album, artist, catalog)
+                } else {
+                    (
+                        Kind::Playlist,
+                        "",
+                        playlist_share_id(&app.screen, app.detail_playlist.as_ref())
+                            .map(str::to_owned),
+                    )
+                };
+                self.share_music(Music::collection(
+                    kind,
+                    &app.detail_title,
+                    by,
+                    catalog,
+                    tracks,
+                ));
+                close(ui);
+            }
             if item(ui, tr("Play Next"), Icon::Forward) {
                 self.send(Message::Collection(CollectionMessage::QueueNext(
                     tracks.to_vec(),

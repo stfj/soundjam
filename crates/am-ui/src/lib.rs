@@ -29,6 +29,7 @@ mod discovery;
 mod download_groups;
 mod downloads;
 mod fonts;
+mod friends;
 mod glass;
 mod glyphs;
 mod home;
@@ -377,6 +378,7 @@ pub enum Screen {
     /// The songs of this computer, on the account or not.
     LocalSongs,
     ManualPlay,
+    Friends,
     /// Persistent offline downloads, including failed and in-progress records.
     Downloaded,
     /// A downloaded playlist or album.
@@ -431,6 +433,7 @@ impl std::fmt::Debug for SignInInput {
 pub enum Message {
     Navigate(Screen),
     Discovery(Box<discovery::Action>),
+    Friends(Box<friends::Action>),
     PlaylistAssistant(Box<playlist_assistant::Action>),
     PauseSharing(bool),
     SetDiscord(am_config::DiscordConfig),
@@ -1335,6 +1338,7 @@ pub(crate) struct PlaylistDownloadState {
 pub struct App {
     home: home::Home,
     discovery: discovery::Discovery,
+    friends: friends::Friends,
     stations: Vec<stations::StationDefinition>,
     station_create_pending: bool,
     station_native_loading: bool,
@@ -1717,6 +1721,7 @@ impl App {
             home: Default::default(),
             lastfm,
             discovery: discovery::Discovery::load(&services.paths.data_dir),
+            friends: friends::Friends::load(&services.paths.data_dir),
             stations,
             station_create_pending: false,
             station_native_loading: false,
@@ -2106,6 +2111,9 @@ impl App {
         self.ahead.clear();
         self.forwarded = false;
         self.remember_page();
+        if self.screen == Screen::Friends {
+            self.friends.stop_matching();
+        }
         self.screen = screen.clone();
         self.load_screen(&screen)
     }
@@ -2705,6 +2713,7 @@ impl App {
             Message::ResetSettings(page) => return self.reset_settings(page),
             Message::Navigate(screen) => return self.navigate(screen),
             Message::Discovery(action) => return self.discovery_update(*action),
+            Message::Friends(action) => return self.update_friends(*action),
             Message::PlaylistAssistant(action) => return self.update_assistant(*action),
             Message::PauseSharing(paused)
             | Message::LastFm(lastfm::Action::SharingPaused(paused)) => {
@@ -4338,6 +4347,9 @@ impl App {
                 }
                 if !self.discovery.queue.is_empty() && self.discovery.matched.is_none() {
                     tasks.push(self.match_next());
+                }
+                if let Some(task) = self.friends.poll() {
+                    tasks.push(task);
                 }
                 if let Some(task) = self.discovery.start_sync(false) {
                     tasks.push(task);

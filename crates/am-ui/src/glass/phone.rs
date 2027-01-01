@@ -24,7 +24,7 @@ pub(super) const TABS: [(Icon, &str, Screen); 5] = [
 ];
 
 /// The pages behind the Library tab.
-const LIBRARY: [(Icon, &str, Screen); 12] = [
+const LIBRARY: [(Icon, &str, Screen); 13] = [
     (Icon::Layers, "Queue", Screen::Queue),
     (Icon::Folder, "Playlists", Screen::Playlists),
     (Icon::User, "Artists", Screen::Artists),
@@ -37,6 +37,7 @@ const LIBRARY: [(Icon, &str, Screen); 12] = [
     (Icon::Calendar, "Recently Added", Screen::RecentlyAdded),
     (Icon::Window, "Local Songs", Screen::LocalSongs),
     (Icon::MusicLibrary, "Manual Play", Screen::ManualPlay),
+    (Icon::Mail, "Friends", Screen::Friends),
 ];
 
 pub(super) const CARD: f32 = 156.0;
@@ -394,7 +395,11 @@ impl GlassApp {
             ui.painter()
                 .icon(vec2(row.min.x + 14.0, middle), 22.0, *icon, tint);
             let style = TextStyle::new(18.0).truncate(width - 72.0);
-            let label = ui.layout_text(tr(name), &style);
+            let label = if *screen == Screen::Friends {
+                ui.layout_text(&app.friends.inbox_label(), &style)
+            } else {
+                ui.layout_text(tr(name), &style)
+            };
             let at = vec2(row.min.x + 42.0, middle - label.size.y * 0.5);
             ui.painter().text(at, &label, ink);
             let end = vec2(row.max.x - 8.0, middle);

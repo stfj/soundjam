@@ -65,6 +65,9 @@ impl App {
         if Self::is_detail_screen(&self.screen) && !Self::is_detail_screen(&screen) {
             self.invalidate_detail();
         }
+        if self.screen == Screen::Friends {
+            self.friends.stop_matching();
+        }
         self.screen = screen.clone();
         match screen {
             Screen::Album(id) => self.update(Message::OpenAlbum(id)),

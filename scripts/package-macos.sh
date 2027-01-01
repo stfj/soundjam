@@ -14,6 +14,25 @@ APP="$WORK/Soundjam.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$WORK/icon.iconset" "$ROOT/dist"
 install -m755 "$PROGRAM" "$APP/Contents/MacOS/Soundjam"
 
+# A separate native helper keeps OAuth in Keychain and runs only when
+# Friends is connected. Other playback features keep their existing OS floor.
+mkdir -p "$APP/Contents/Helpers"
+read -ra archs <<< "$(lipo -archs "$PROGRAM")"
+helpers=()
+for arch in "${archs[@]}"; do
+  xcrun swiftc -swift-version 6 -O -parse-as-library -target "$arch-apple-macos14.0" \
+    "$ROOT"/vendor/attodo-atproto/*.swift "$ROOT"/packaging/macos/Friends/*.swift \
+    -o "$WORK/Spaces-$arch"
+  helpers+=("$WORK/Spaces-$arch")
+done
+if [[ ${#helpers[@]} -eq 1 ]]; then
+  install -m755 "${helpers[0]}" "$APP/Contents/Helpers/SoundjamSpaces"
+else
+  lipo -create "${helpers[@]}" -output "$APP/Contents/Helpers/SoundjamSpaces"
+fi
+cp "$ROOT/vendor/attodo-atproto/LICENSE" "$APP/Contents/Resources/Attodo-LICENSE.txt"
+codesign --force --sign - "$APP/Contents/Helpers/SoundjamSpaces"
+
 ICON="$WORK/Soundjam.png"
 xcrun clang -fobjc-arc -framework AppKit "$ROOT/scripts/macos-icon.m" -o "$WORK/macos-icon"
 "$WORK/macos-icon" "$ROOT/crates/am-ui/assets/soundjam.png" "$ICON"

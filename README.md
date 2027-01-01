@@ -60,6 +60,23 @@ Reopen **AirPlay** and click **Restore Previous Output** to leave AirPlay in Sou
 If you changed the Mac’s default output, change it back in Control Center as well.
 The app keeps your local device and bit-perfect preferences for when you switch back or relaunch.
 
+### Friends on macOS
+
+Open **Library → Friends** in the packaged app on macOS 14 or later. This first version supports one group at a time and Bluesky-hosted accounts with Spaces access. Each person signs in through their browser. Soundjam uses a temporary local callback and stores the session in macOS Keychain. There’s no Soundjam account or separate server to run.
+
+1. The host selects **Create or Open My Group**. In **Group settings**, add each friend by their full Bluesky handle.
+2. Each friend signs in, enters the host’s handle and chooses **Join Group**.
+3. Open the **•••** menu for a song, album or playlist, choose **Share with Friends…**, add an optional note and click **Share with Group**.
+4. Open a conversation to listen, comment or reply to someone. The **New** filter includes new replies on older shares. The queue checks for updates once a minute while Soundjam is open. Use **Sync Now** for an immediate check. Read markers stay on each Mac.
+
+Shares use Apple Music references or an ordered snapshot of track titles, artists, albums and available catalog IDs. A snapshot can have up to 300 tracks, with a 90,000-byte limit for the whole post. Notes and replies can have up to 2,000 characters. Soundjam excludes audio and file paths. When you play or match a snapshot, Soundjam checks your library first and searches Apple Music for missing songs by title and artist if connected. You can review the matches and save them as a playlist.
+
+Everyone in the group can see the membership, shares, notes and replies. Names come from each writer’s Bluesky handle, falling back to their account identifier if the handle can't be verified. [Bluesky Spaces](https://atproto.com/guides/spaces) restrict access to members without end-to-end encryption. The host can remove members in settings. Signing out disconnects this Mac and leaves membership and posts in place.
+
+### Playlist order
+
+Unfiled playlists in the sidebar start with the newest creation year. For Apple Music playlists that lack a creation date, Soundjam uses the year added to your library when available. Undated playlists come last. Pins and folders keep their order.
+
 ### Create a playlist with Claude
 
 Open **Create Playlist → Create with Claude…** and describe what you want. For example, “Keep these two songs, add six tracks for a late drive and end with the quieter one.” You can start from a song, album or playlist menu, or pick songs under **Add Some Songs** in the editor.
@@ -369,7 +386,7 @@ The original project publishes the following files in its [upstream releases](ht
 
 ### Build Soundjam on an Apple Silicon Mac
 
-With Rust and the Xcode command line tools installed, run these commands from the project directory.
+With Rust and Xcode command line tools including Swift 6 installed, run these commands from the project directory. The packaging script builds and signs the native Friends helper.
 
 ```sh
 cargo build --release --locked -p am-app --target aarch64-apple-darwin
