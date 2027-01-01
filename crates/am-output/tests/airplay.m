@@ -44,7 +44,9 @@ static bool advances(double duration) {
     if (!isfinite(start)) start = 0;
     size_t before = frames;
     NSLog(@"Testing %.2fs from %.3f, %zu frames, rate %g", duration, start, before, player.rate);
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:duration + 14];
+    // A stale range request on the discarded item used to cost around
+    // nine seconds before the replacement's very first read.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:duration + 5];
     while (!failed && deadline.timeIntervalSinceNow > 0) {
         waitFor(0.05);
         if (CMTimeGetSeconds(player.currentTime) >= start + duration && frames > before) return true;

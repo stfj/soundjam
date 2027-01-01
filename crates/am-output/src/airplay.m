@@ -59,6 +59,7 @@ static NSData *header(void) {
 @property(nonatomic) BOOL polling;
 @property(nonatomic) double clock;
 @property(nonatomic) BOOL waiting;
+@property(nonatomic) BOOL discarded;
 @end
 
 @implementation AMStream
@@ -204,6 +205,11 @@ static NSData *header(void) {
 
 - (BOOL)resourceLoader:(AVAssetResourceLoader *)loader
     shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)request {
+    if (_discarded) {
+        [request finishLoadingWithError:[NSError errorWithDomain:NSURLErrorDomain
+                                                           code:NSURLErrorCancelled userInfo:nil]];
+        return YES;
+    }
     AVAssetResourceLoadingContentInformationRequest *info = request.contentInformationRequest;
     info.contentType = @"com.apple.coreaudio-format";
     info.contentLength = _prefix.length + AudioBytes;
@@ -238,6 +244,22 @@ static NSData *header(void) {
             dispatch_source_cancel(self.timer);
             self.timer = nil;
         }
+    });
+}
+
+// A paused item keeps its outstanding reads for resume. A discarded item
+// cannot supply any more bytes. Leaving those requests open can block the
+// next item's first read until AVFoundation times out, even on a new URL.
+- (void)discard {
+    [self run:0];
+    dispatch_async(_queue, ^{
+        self.discarded = YES;
+        NSError *cancelled = [NSError errorWithDomain:NSURLErrorDomain
+                                                code:NSURLErrorCancelled userInfo:nil];
+        for (AVAssetResourceLoadingRequest *request in [self.pending copy]) {
+            if (!request.cancelled && !request.finished) [request finishLoadingWithError:cancelled];
+        }
+        [self.pending removeAllObjects];
     });
 }
 @end
@@ -291,7 +313,7 @@ void am_airplay_pause(uint64_t token) {
 }
 
 static void discardItem(void) {
-    [stream run:0];
+    [stream discard];
     [player pause];
     [player replaceCurrentItemWithPlayerItem:nil];
     stream = nil;
