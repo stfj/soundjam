@@ -28,6 +28,7 @@ mod discord;
 mod discovery;
 mod download_groups;
 mod downloads;
+mod following;
 mod fonts;
 mod friends;
 mod glass;
@@ -379,6 +380,7 @@ pub enum Screen {
     LocalSongs,
     ManualPlay,
     Friends,
+    Following,
     /// Persistent offline downloads, including failed and in-progress records.
     Downloaded,
     /// A downloaded playlist or album.
@@ -434,6 +436,7 @@ pub enum Message {
     Navigate(Screen),
     Discovery(Box<discovery::Action>),
     Friends(Box<friends::Action>),
+    Following(following::Action),
     PlaylistAssistant(Box<playlist_assistant::Action>),
     PauseSharing(bool),
     SetDiscord(am_config::DiscordConfig),
@@ -1339,6 +1342,7 @@ pub struct App {
     home: home::Home,
     discovery: discovery::Discovery,
     friends: friends::Friends,
+    following: following::Following,
     stations: Vec<stations::StationDefinition>,
     station_create_pending: bool,
     station_native_loading: bool,
@@ -1722,6 +1726,7 @@ impl App {
             lastfm,
             discovery: discovery::Discovery::load(&services.paths.data_dir),
             friends: friends::Friends::load(&services.paths.data_dir),
+            following: following::Following::load(&services.paths.data_dir),
             stations,
             station_create_pending: false,
             station_native_loading: false,
@@ -2709,11 +2714,21 @@ impl App {
             Message::Play | Message::TogglePlay | Message::Next | Message::Previous
                 if self.library_link.blocked() => {}
             Message::Navigate(Screen::Settings) => return self.open_settings(None, None),
+            Message::Navigate(Screen::Following) => {
+                // A sidebar click opens the inbox. Back retains the last tab.
+                self.following.tab = if self.following.unread > 0 {
+                    following::Tab::New
+                } else {
+                    following::Tab::Releases
+                };
+                return self.navigate(Screen::Following);
+            }
             Message::OpenSettings(page, target) => return self.open_settings(Some(page), target),
             Message::ResetSettings(page) => return self.reset_settings(page),
             Message::Navigate(screen) => return self.navigate(screen),
             Message::Discovery(action) => return self.discovery_update(*action),
             Message::Friends(action) => return self.update_friends(*action),
+            Message::Following(action) => return self.update_following(action),
             Message::PlaylistAssistant(action) => return self.update_assistant(*action),
             Message::PauseSharing(paused)
             | Message::LastFm(lastfm::Action::SharingPaused(paused)) => {
@@ -4347,6 +4362,9 @@ impl App {
                 }
                 if !self.discovery.queue.is_empty() && self.discovery.matched.is_none() {
                     tasks.push(self.match_next());
+                }
+                if let Some(task) = self.following.poll(&self.services) {
+                    tasks.push(task);
                 }
                 if let Some(task) = self.friends.poll() {
                     tasks.push(task);

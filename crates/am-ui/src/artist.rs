@@ -78,10 +78,16 @@ impl App {
         self.error = None;
         self.artists.ids.insert(name.clone(), id.clone());
         let navigate = self.navigate(Screen::Artist(name.clone()));
-        if self.artists.pages.contains_key(&name) {
+        if self
+            .artists
+            .pages
+            .get(&name)
+            .is_some_and(|page| page.id == id)
+        {
             self.artists.touch(&name);
             return Task::batch([navigate, self.look_up_release(&name)]);
         }
+        self.artists.remove_page(&name);
         self.artists.loading = Some(name.clone());
         let catalog = self.services.catalog.clone_refs();
         let load = Task::perform(
@@ -111,6 +117,12 @@ impl App {
     }
 
     pub(crate) fn artist_loaded(&mut self, name: String, result: Result<Box<ArtistPage>, String>) {
+        if result
+            .as_ref()
+            .is_ok_and(|page| self.artists.ids.get(&name).is_some_and(|id| id != &page.id))
+        {
+            return;
+        }
         if self.artists.loading.as_ref() == Some(&name) {
             self.artists.loading = None;
         }

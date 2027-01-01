@@ -29,6 +29,8 @@ const DEEPEST: usize = 4;
 
 enum Entry<'a> {
     Header(SidebarSection, f32),
+    /// A non-interactive row within the collapsible Playlists section.
+    PlaylistYear(Option<u16>),
     Item {
         icon: Icon,
         label: String,
@@ -67,7 +69,7 @@ impl<'a> Entry<'a> {
     fn height(&self) -> f32 {
         match self {
             Self::Header(..) => header_height(),
-            Self::Item { .. } | Self::Folder { .. } => row_height(),
+            Self::Item { .. } | Self::Folder { .. } | Self::PlaylistYear(_) => row_height(),
         }
     }
 }
@@ -90,7 +92,7 @@ fn header_height() -> f32 {
 
 /// The pages that can be left out of the sidebar, as they are saved and named.
 /// Account and Settings stay: the way back is there.
-pub(super) const HIDEABLE: [(&str, &str, Screen); 17] = [
+pub(super) const HIDEABLE: [(&str, &str, Screen); 18] = [
     ("home", "Home", Screen::Home),
     ("new", "New", Screen::Browse),
     ("radio", "Radio", Screen::Radio),
@@ -102,8 +104,9 @@ pub(super) const HIDEABLE: [(&str, &str, Screen); 17] = [
     ("artists", "Artists", Screen::Artists),
     ("songs", "Songs", Screen::Songs),
     ("local-songs", "Local Songs", Screen::LocalSongs),
-    ("manual-play", "Manual Play", Screen::ManualPlay),
+    ("manual-play", "Music Blogs", Screen::ManualPlay),
     ("friends", "Friends", Screen::Friends),
+    ("following", "Following", Screen::Following),
     ("downloaded", "Downloaded", Screen::Downloaded),
     ("add-song", "Add Song", Screen::ImportTrack),
     ("my-stations", "My Stations", Screen::Stations),
@@ -186,8 +189,10 @@ fn entries<'a>(ctx: &mut Context, app: &'a App, open: &HashSet<String>) -> Vec<E
         Entry::item(Icon::User, tr("Artists"), Screen::Artists),
         Entry::item(Icon::Music, tr("Songs"), Screen::Songs),
         Entry::item(Icon::Window, tr("Local Songs"), Screen::LocalSongs),
-        Entry::item(Icon::MusicLibrary, "Manual Play", Screen::ManualPlay),
+        header(SidebarSection::Social),
+        Entry::item(Icon::MusicLibrary, "Music Blogs", Screen::ManualPlay),
         Entry::item(Icon::Mail, &app.friends.inbox_label(), Screen::Friends),
+        Entry::item(Icon::Bell, &app.following.label(), Screen::Following),
         header(SidebarSection::Downloads),
         Entry::item(Icon::Download, tr("Downloaded"), Screen::Downloaded),
         Entry::item(Icon::Plus, tr("Add Song"), Screen::ImportTrack),
@@ -271,7 +276,14 @@ fn entries<'a>(ctx: &mut Context, app: &'a App, open: &HashSet<String>) -> Vec<E
         .map(|p| (p.library_year, row(p, 0)));
     let mut dated: Vec<_> = local.chain(cloud).collect();
     dated.sort_by_key(|(year, _)| std::cmp::Reverse(*year));
-    entries.extend(dated.into_iter().map(|(_, entry)| entry));
+    let mut previous = None;
+    for (year, entry) in dated {
+        if previous != Some(year) {
+            entries.push(Entry::PlaylistYear(year));
+            previous = Some(year);
+        }
+        entries.push(entry);
+    }
     if theme::golden() {
         golden::plain_playlists(&mut entries);
     }
@@ -506,9 +518,28 @@ impl GlassApp {
             let row = rect(area.min.x + INSET, top, width - INSET * 2.0, entry.height());
             top += height;
             match entry {
+                Entry::PlaylistYear(year) => {
+                    let title = year.map_or_else(|| "Undated".to_owned(), |year| year.to_string());
+                    let id = ui.make_id(("playlist-year", year));
+                    if let Some(node) = ui.access(id, Role::Heading, row) {
+                        node.label(title.as_str());
+                    }
+                    let style = TextStyle::new(12.0).weight(Weight::Semibold);
+                    let text = ui.layout_text(&title, &style);
+                    let y = row.center().y + 3.0;
+                    let at = vec2(row.min.x + 9.0, y - text.size.y * 0.5);
+                    ui.painter().text(at, &text, secondary);
+                    ui.painter().line(
+                        vec2(at.x + text.size.x + 9.0, y),
+                        vec2(row.max.x - 9.0, y),
+                        1.0,
+                        colors::GLASS_DIVIDER,
+                    );
+                }
                 Entry::Header(section, fraction) => {
                     let title = match section {
                         SidebarSection::Library => tr("Library"),
+                        SidebarSection::Social => "Social",
                         SidebarSection::Downloads => tr("Downloads"),
                         SidebarSection::Stations => tr("Stations"),
                         SidebarSection::Playlists => tr("Playlists"),
@@ -620,8 +651,10 @@ impl GlassApp {
                     let left = row.min.x + INDENT * (*depth).min(DEEPEST) as f32;
                     let id = ui.make_id(("sidebar-item", index));
                     let response = ui.interact(id, row, Sense::Press);
-                    ui.ctx.focusable(response.id);
-                    ui.ctx.access_label(response.id, title.as_str());
+                    ui.focusable(id);
+                    if let Some(node) = ui.access(id, Role::Button, row) {
+                        node.label(title.as_str());
+                    }
                     if row.intersects(&ui.clip) {
                         let selected = selected(app, screen);
                         if response.hovered && !selected {
@@ -1231,6 +1264,9 @@ mod tests {
         lists[0].modified = Some("2026-03-05".into());
         lists[1].library_year = Some(2012);
         lists[2].library_year = Some(2021);
+        let mut same_year = lists[2].clone();
+        same_year.id = am_core::Id::new("p.4");
+        lists.push(same_year);
         app.playlists = lists;
         let ids = entries(&mut Context::new(), &app, &HashSet::new())
             .into_iter()
@@ -1239,10 +1275,22 @@ mod tests {
                     screen: Screen::Playlist(id),
                     ..
                 } => Some(id),
+                Entry::PlaylistYear(year) => Some(format!("{year:?}")),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["p.3", "p.2", "p.1"]);
+        assert_eq!(
+            ids,
+            [
+                "Some(2021)",
+                "p.3",
+                "p.4",
+                "Some(2012)",
+                "p.2",
+                "None",
+                "p.1"
+            ]
+        );
         app.services.engine.shutdown();
     }
 
@@ -1385,7 +1433,7 @@ mod tests {
                     Entry::Item { label, depth, .. } | Entry::Folder { label, depth, .. } => {
                         Some((label, depth))
                     }
-                    Entry::Header(..) => None,
+                    Entry::Header(..) | Entry::PlaylistYear(_) => None,
                 })
                 .collect()
         };
@@ -1465,6 +1513,43 @@ mod disclosure_tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires a GPU, uses synthetic playlists"]
+    async fn playlist_year_preview() {
+        use super::super::preview_tests::{filed_playlists, preview_app, save_preview, services};
+        use rust_glass::{headless::Headless, App as _};
+        let services = services().await;
+        let mut app = preview_app(services.clone());
+        {
+            let mut state = app.app.lock();
+            state.screen = Screen::ManualPlay;
+            state.collapsed_sections.clear();
+            state.playlists = filed_playlists().0;
+            for (list, (name, year)) in state.playlists.iter_mut().zip([
+                ("Winter walks", Some(2026)),
+                ("Late shift", Some(2023)),
+                ("Tape box", None),
+            ]) {
+                list.name = name.into();
+                list.library_year = year;
+            }
+        }
+        let (width, height) = (1100, 1100);
+        let mut host = Headless::new(width, height, 1.).unwrap();
+        host.ctx.set_accessibility(true);
+        app.setup(&mut host.ctx);
+        host.settle(&mut app, 0.45);
+        save_preview(&host, width, height, "playlist-years");
+        for title in ["2026", "2023", "Undated"] {
+            assert!(host
+                .ctx
+                .access_nodes()
+                .iter()
+                .any(|node| node.role == Role::Heading && node.label == title && !node.focusable));
+        }
+        services.engine.shutdown();
+    }
+
+    #[tokio::test]
     async fn sidebar_disclosures() {
         use super::super::preview_tests::{preview_app, services};
         use rust_glass::{headless::Headless, input::Event, App as _};
@@ -1492,7 +1577,7 @@ mod disclosure_tests {
             let frame = 1.0 / 60.0;
             // The Songs sort menu also exposes an expanded state and can
             // start inside the first 240 points of a narrow window.
-            let sections = ["Library", "Downloads", "Stations", "Playlists"].map(tr);
+            let sections = ["Library", "Social", "Downloads", "Stations", "Playlists"].map(tr);
             let headers = |h: &Headless| {
                 h.ctx
                     .access_nodes()
@@ -1533,7 +1618,7 @@ mod disclosure_tests {
                 save(&h, "compact");
                 continue;
             }
-            assert_eq!(headers(&h).len(), 4);
+            assert_eq!(headers(&h).len(), 5);
             save(&h, "expanded");
             let mut apply = |app: &mut GlassApp, expected| {
                 let mut toggled = vec![];
@@ -1571,10 +1656,11 @@ mod disclosure_tests {
             h.ctx.theme.reduce_motion = true;
             app.app.lock().dark = true;
             for (index, key, section) in [
-                (1, Key::Space, Downloads),
-                (2, Key::Enter, Stations),
-                (3, Key::Left, Playlists),
-                (3, Key::Right, Playlists),
+                (1, Key::Space, Social),
+                (2, Key::Space, Downloads),
+                (3, Key::Enter, Stations),
+                (4, Key::Left, Playlists),
+                (4, Key::Right, Playlists),
             ] {
                 h.ctx.move_focus_to(start[index].0);
                 h.step(&mut app, frame, &[Event::Key(key)]);
@@ -1582,7 +1668,7 @@ mod disclosure_tests {
                 h.step(&mut app, frame, &[]);
                 if key == Key::Left {
                     assert!(headers(&h).iter().all(|n| !n.2));
-                    assert_eq!(headers(&h)[3].1.min.y, start[0].1.min.y + HEADER * 3.0);
+                    assert_eq!(headers(&h)[4].1.min.y, start[0].1.min.y + HEADER * 4.0);
                     save(&h, "closed");
                 }
             }
@@ -1590,7 +1676,7 @@ mod disclosure_tests {
             assert_eq!(app.app.lock().screen, Screen::Songs);
             assert_eq!(
                 app.app.lock().session_state().collapsed_sections,
-                [Library, Downloads, Stations].into()
+                [Library, Social, Downloads, Stations].into()
             );
             save(&h, "folders");
             // A click below the shorter list must miss. Settings stays pinned.

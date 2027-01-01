@@ -111,6 +111,7 @@ mod discovery;
 mod downloads;
 mod effects;
 mod equalizer;
+mod following;
 mod form;
 mod friends;
 mod full_screen;
@@ -779,6 +780,7 @@ impl GlassApp {
             Screen::LocalSongs => self.draw_local_songs(ui, app),
             Screen::ManualPlay => self.draw_discovery(ui, app),
             Screen::Friends => self.draw_friends(ui, app),
+            Screen::Following => self.draw_following(ui, app),
             Screen::Playlists => self.draw_my_playlists(ui, app, metrics),
             Screen::NewPlaylist => self.draw_new_playlist(ui, app),
             Screen::SmartPlaylist(id) => self.draw_smart_playlist(ui, app, *id),
@@ -2180,7 +2182,9 @@ impl AppTrait for GlassApp {
                             )
                             .show(ui, |ui| self.draw_page(ui, &app, metrics));
                     };
-                    if app.screen == Screen::Friends {
+                    if app.screen == Screen::Following {
+                        ui.scope_id(ui.make_id(("following", app.following.tab)), draw);
+                    } else if app.screen == Screen::Friends {
                         ui.scope_id(
                             ui.make_id(("friends-page", &app.friends.page, app.friends.filter)),
                             draw,

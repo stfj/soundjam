@@ -14,12 +14,11 @@ const VIEWS: &str = "featured-release,latest-release,top-songs,featured-albums,f
 
 /// The views Apple cuts at ten cards unless asked for more. A hundred is the
 /// most it gives at once, and enough for nearly every artist.
-const LONG: [&str; 5] = [
+const RELEASE_LIMITS: [&str; 4] = [
     "limit[artists:full-albums]",
     "limit[artists:singles]",
     "limit[artists:live-albums]",
     "limit[artists:compilation-albums]",
-    "limit[artists:appears-on-albums]",
 ];
 const LIMIT: &str = "100";
 
@@ -275,7 +274,70 @@ fn parse(body: &Value) -> Option<ArtistPage> {
     })
 }
 
+/// Catalog data needed by release alerts. A collaboration may appear on
+/// several artist pages and the latest release usually appears in two views.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ArtistRelease {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub date: chrono::NaiveDate,
+    pub artwork: Option<Artwork>,
+}
+
+const RELEASE_VIEWS: [&str; 5] = [
+    "latest-release",
+    "full-albums",
+    "singles",
+    "live-albums",
+    "compilation-albums",
+];
+
+fn releases(body: &Value, id: &str) -> Option<Vec<ArtistRelease>> {
+    let artist = body.pointer("/data/0")?;
+    if text(artist, "/id")? != id || !artist.get("views")?.is_object() {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let records = RELEASE_VIEWS.iter().flat_map(|name| view(artist, name));
+    Some(
+        records
+            .filter_map(|value| {
+                let card = card(value, CardShape::Cover, "latest-release")?;
+                let CardLink::Album(id) = card.link else {
+                    return None;
+                };
+                let date = text(value, "/attributes/releaseDate")?.parse().ok()?;
+                if !id.bytes().all(|b| b.is_ascii_digit()) || !seen.insert(id.clone()) {
+                    return None;
+                }
+                Some(ArtistRelease {
+                    id,
+                    title: card.title,
+                    artist: text(value, "/attributes/artistName")
+                        .or_else(|| text(artist, "/attributes/name"))?
+                        .to_string(),
+                    date,
+                    artwork: card.artwork,
+                })
+            })
+            .collect(),
+    )
+}
+
 impl AppleClient {
+    /// Request only the artist's own releases, without playback, library
+    /// or favorites data. Guest appearances are a separate Apple Music shelf.
+    pub async fn artist_releases(&self, id: &str) -> Result<Vec<ArtistRelease>> {
+        let path = format!("/v1/catalog/{}/artists/{id}", self.config().storefront.0);
+        let mut query = vec![("views", RELEASE_VIEWS.join(",")), ("l", self.language())];
+        query.extend(RELEASE_LIMITS.map(|name| (name, LIMIT.to_string())));
+        let body: Value = self
+            .request(Method::GET, &path, &query, false, None)
+            .await?;
+        releases(&body, id).ok_or_else(|| crate::AppleError::NoRendition(id.to_owned()))
+    }
+
     pub async fn artist_page(&self, id: &str) -> Result<ArtistPage> {
         let path = format!("/v1/catalog/{}/artists/{id}", self.config().storefront.0);
         let query = |extend: &str| {
@@ -284,7 +346,8 @@ impl AppleClient {
                 ("extend", extend.to_string()),
                 ("l", self.language()),
             ];
-            query.extend(LONG.map(|name| (name, LIMIT.to_string())));
+            query.extend(RELEASE_LIMITS.map(|name| (name, LIMIT.to_string())));
+            query.push(("limit[artists:appears-on-albums]", LIMIT.to_string()));
             query
         };
         const EXTEND: &str = "artistBio,bornOrFormed,editorialVideo,origin";
@@ -336,6 +399,30 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn alerts_use_dated_music_once_and_skip_guest_appearances() {
+        let make = |id: &str, date: &str| {
+            json!({"type":"albums","id":id,
+            "attributes":{"name":"New record","releaseDate":date}})
+        };
+        let single = make("10", "2027-01-03");
+        let body = json!({"data":[{"id":"5","attributes":{"name":"The Artist"},
+        "views":{
+            "latest-release":{"data":[single]},
+            "singles":{"data":[single, make("11","2026")]},
+            "full-albums":{"data":[make("12","2026-10-03")]},
+            "appears-on-albums":{"data":[make("13","2027-01-03")]}
+        }}]});
+        let items = releases(&body, "5").unwrap();
+        assert_eq!(
+            items.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["10", "12"]
+        );
+        assert_eq!(items[0].artist, "The Artist");
+        assert!(releases(&body, "6").is_none());
+        assert!(releases(&json!({"data":[{"id":"5"}]}), "5").is_none());
+    }
 
     #[test]
     fn a_page_keeps_the_order_of_the_web_player() {

@@ -24,7 +24,7 @@ pub(super) const TABS: [(Icon, &str, Screen); 5] = [
 ];
 
 /// The pages behind the Library tab.
-const LIBRARY: [(Icon, &str, Screen); 13] = [
+const LIBRARY: [(Icon, &str, Screen); 11] = [
     (Icon::Layers, "Queue", Screen::Queue),
     (Icon::Folder, "Playlists", Screen::Playlists),
     (Icon::User, "Artists", Screen::Artists),
@@ -36,8 +36,12 @@ const LIBRARY: [(Icon, &str, Screen); 13] = [
     (Icon::Eye, "History", Screen::History),
     (Icon::Calendar, "Recently Added", Screen::RecentlyAdded),
     (Icon::Window, "Local Songs", Screen::LocalSongs),
-    (Icon::MusicLibrary, "Manual Play", Screen::ManualPlay),
+];
+
+const SOCIAL: [(Icon, &str, Screen); 3] = [
+    (Icon::MusicLibrary, "Music Blogs", Screen::ManualPlay),
     (Icon::Mail, "Friends", Screen::Friends),
+    (Icon::Bell, "Following", Screen::Following),
 ];
 
 pub(super) const CARD: f32 = 156.0;
@@ -58,6 +62,7 @@ pub(super) fn tab_of(screen: &Screen) -> Option<usize> {
         .or_else(|| {
             LIBRARY
                 .iter()
+                .chain(&SOCIAL)
                 .any(|(_, _, page)| page == screen)
                 .then_some(3)
         })
@@ -379,36 +384,45 @@ impl GlassApp {
         let (ink, soft) = (colors::label(app.dark), colors::secondary(app.dark));
         let tint = crate::song_tone::accent(colors::SYSTEM_BLUE);
         let width = ui.available_width();
-        let list = ui.allocate(vec2(width, ROW * LIBRARY.len() as f32));
-        for (index, (icon, name, screen)) in LIBRARY.iter().enumerate() {
-            let row = rect(list.min.x, list.min.y + index as f32 * ROW, width, ROW);
-            let id = ui.make_id(("library-row", index));
-            let response = ui.interact(id, row, Sense::Click);
-            ui.ctx.focusable(id);
-            ui.ctx.access_label(id, tr(name));
-            if response.hovered {
-                let wash = row.expand2(vec2(8.0, 0.0));
-                ui.painter()
-                    .fill(wash, Corner::Radius(12.0), ink.alpha(0.06));
+        for (social, items) in [(false, LIBRARY.as_slice()), (true, SOCIAL.as_slice())] {
+            if social {
+                ui.space(spacing::XL);
+                widgets::section_title(ui, "Social", app.dark);
             }
-            let middle = row.center().y;
-            ui.painter()
-                .icon(vec2(row.min.x + 14.0, middle), 22.0, *icon, tint);
-            let style = TextStyle::new(18.0).truncate(width - 72.0);
-            let label = if *screen == Screen::Friends {
-                ui.layout_text(&app.friends.inbox_label(), &style)
-            } else {
-                ui.layout_text(tr(name), &style)
-            };
-            let at = vec2(row.min.x + 42.0, middle - label.size.y * 0.5);
-            ui.painter().text(at, &label, ink);
-            let end = vec2(row.max.x - 8.0, middle);
-            ui.painter().icon(end, 14.0, Icon::ChevronRight, soft);
-            let line = rect(row.min.x + 42.0, row.max.y - 1.0, width - 42.0, 1.0);
-            ui.painter().fill(line, Corner::Radius(0.0), ink.alpha(0.1));
-            ui.focus_ring(id, row, Corner::Radius(12.0));
-            if response.clicked {
-                self.send(Message::Navigate(screen.clone()));
+            let list = ui.allocate(vec2(width, ROW * items.len() as f32));
+            for (index, (icon, name, screen)) in items.iter().enumerate() {
+                let row = rect(list.min.x, list.min.y + index as f32 * ROW, width, ROW);
+                let id = ui.make_id(("library-row", social, index));
+                let response = ui.interact(id, row, Sense::Click);
+                ui.focusable(id);
+                let title = match screen {
+                    Screen::Friends => app.friends.inbox_label(),
+                    Screen::Following => app.following.label(),
+                    _ => tr(name).to_string(),
+                };
+                if let Some(node) = ui.access(id, rust_glass::accessibility::Role::Button, row) {
+                    node.label(title.as_str());
+                }
+                if response.hovered {
+                    let wash = row.expand2(vec2(8.0, 0.0));
+                    ui.painter()
+                        .fill(wash, Corner::Radius(12.0), ink.alpha(0.06));
+                }
+                let middle = row.center().y;
+                ui.painter()
+                    .icon(vec2(row.min.x + 14.0, middle), 22.0, *icon, tint);
+                let style = TextStyle::new(18.0).truncate(width - 72.0);
+                let label = ui.layout_text(&title, &style);
+                let at = vec2(row.min.x + 42.0, middle - label.size.y * 0.5);
+                ui.painter().text(at, &label, ink);
+                let end = vec2(row.max.x - 8.0, middle);
+                ui.painter().icon(end, 14.0, Icon::ChevronRight, soft);
+                let line = rect(row.min.x + 42.0, row.max.y - 1.0, width - 42.0, 1.0);
+                ui.painter().fill(line, Corner::Radius(0.0), ink.alpha(0.1));
+                ui.focus_ring(id, row, Corner::Radius(12.0));
+                if response.clicked {
+                    self.send(Message::Navigate(screen.clone()));
+                }
             }
         }
         ui.space(spacing::XXL);
@@ -427,7 +441,7 @@ mod tests {
     fn every_page_of_the_library_belongs_to_its_tab() {
         assert_eq!(tab_of(&Screen::Home), Some(0));
         assert_eq!(tab_of(&Screen::Search), Some(4));
-        for (_, _, page) in &LIBRARY {
+        for (_, _, page) in LIBRARY.iter().chain(&SOCIAL) {
             assert_eq!(tab_of(page), Some(3), "{page:?}");
         }
         assert_eq!(tab_of(&Screen::Settings), None);

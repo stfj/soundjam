@@ -65,7 +65,7 @@ impl GlassApp {
         if d.page == Page::Feed {
             widgets::page_title(
                 ui,
-                "Manual Play",
+                "Music Blogs",
                 Some(if n == 0 {
                     "A release feed from your favorite music writers."
                 } else {
@@ -251,7 +251,7 @@ impl GlassApp {
     }
 
     fn discovery_settings(&self, ui: &mut Ui, d: &Discovery) {
-        settings::group(ui, "Manual Play", |ui| {
+        settings::group(ui, "Music Blogs", |ui| {
             if settings::switch(
                 ui,
                 "Automatic refresh",

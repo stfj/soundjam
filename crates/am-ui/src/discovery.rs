@@ -1,4 +1,4 @@
-//! Manual Play: a local index of releases mentioned by music publications.
+//! Music Blogs: a local index of releases mentioned by music publications.
 pub(crate) mod catalog;
 pub(crate) mod feeds;
 mod sync;
@@ -291,7 +291,7 @@ impl Discovery {
         }
         if d.disabled {
             d.status =
-                "Couldn’t read your Manual Play library. The original file has been preserved."
+                "Couldn’t read your Music Blogs library. The original file has been preserved."
                     .into();
         }
         d
@@ -310,7 +310,7 @@ impl Discovery {
             Ok(())
         };
         if let Err(e) = write() {
-            self.status = format!("Could not save Manual Play. {e}");
+            self.status = format!("Could not save Music Blogs. {e}");
         }
     }
     pub fn get(&self, key: u64) -> Option<&Record> {
@@ -899,7 +899,7 @@ impl App {
             ChooseFolder => {
                 return Task::perform(
                     crate::local_editor::pick_folder(
-                        "Choose a private sync folder for Manual Play",
+                        "Choose a private sync folder for Music Blogs",
                     ),
                     |path| msg(Folder(path)),
                 );

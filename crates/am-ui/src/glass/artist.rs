@@ -96,24 +96,41 @@ impl GlassApp {
         );
         self.page_back(ui, app, page, origin);
 
-        let wide = if artist.url.is_some() {
-            2.0 * BUTTON + spacing::SM
+        let following = app.following.follows(&artist.id);
+        let action = if following {
+            "Unfollow Artist"
         } else {
-            BUTTON
+            "Follow for New Releases"
+        };
+        let wide = if artist.url.is_some() {
+            3.0 * BUTTON + 2.0 * spacing::SM
+        } else {
+            2.0 * BUTTON + spacing::SM
         };
         let row = rect(origin.x + width - wide, origin.y, wide, BUTTON);
         ui.row_in_rect("artist-corner", row, |ui| {
             ui.spacing = spacing::SM;
-            let ink = artist.url.as_ref().map(|url| {
-                let ink = navigation::group(ui, page, row);
-                let share = navigation::button(ui, page, Icon::Share, tr("Share"), Some(ink));
+            let ink = Some(navigation::group(ui, page, row));
+            let bell = navigation::button(ui, page, Icon::Bell, action, ink);
+            if following {
+                let accent = ui.ctx.theme.accent;
+                ui.painter().fill(
+                    rect(bell.rect.max.x - 13., bell.rect.min.y + 6., 7., 7.),
+                    Corner::Capsule,
+                    accent,
+                );
+            }
+            if bell.clicked() {
+                self.toggle_follow(artist, following);
+            }
+            if let Some(url) = &artist.url {
+                let share = navigation::button(ui, page, Icon::Share, tr("Share"), ink);
                 if share.clicked() {
                     share_link(ui, url);
                 }
-                ink
-            });
+            }
             let more = navigation::button(ui, page, Icon::Ellipsis, tr("More Options"), ink);
-            self.artist_menu(ui, &more, artist);
+            self.artist_menu(ui, &more, artist, following, action);
         });
 
         let mut y = origin.y - ABOVE + side * NAME_AT;
@@ -198,7 +215,23 @@ impl GlassApp {
         }
     }
 
-    fn artist_menu(&mut self, ui: &mut Ui, target: &Response, artist: &ArtistPage) {
+    fn toggle_follow(&self, artist: &ArtistPage, following: bool) {
+        use crate::following::Action;
+        self.send(Message::Following(if following {
+            Action::Unfollow(artist.id.clone())
+        } else {
+            Action::Follow(artist.id.clone(), artist.name.clone())
+        }));
+    }
+
+    fn artist_menu(
+        &mut self,
+        ui: &mut Ui,
+        target: &Response,
+        artist: &ArtistPage,
+        following: bool,
+        action: &str,
+    ) {
         let menu = target.id.with("ctx");
         let mut target = *target;
         target.secondary_clicked |= target.clicked;
@@ -223,6 +256,9 @@ impl GlassApp {
                     self.send(Message::QueueAdd(artist.top.clone()));
                 }
             });
+            if item(ui, action, Icon::Bell) {
+                self.toggle_follow(artist, following);
+            }
             if let Some(favourite) = artist.favourite {
                 let (name, icon) = favourite_action(favourite);
                 if item(ui, name, icon) {

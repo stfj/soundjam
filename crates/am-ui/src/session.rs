@@ -47,6 +47,7 @@ impl From<SessionTransport> for Transport {
 #[serde(rename_all = "snake_case")]
 pub enum SidebarSection {
     Library,
+    Social,
     Downloads,
     Stations,
     Playlists,

@@ -9,6 +9,7 @@ How apple-music-rust is built, configured and organised. For what the app does, 
 
 - [Build and run](#build-and-run)
 - [Apple TV (beta)](#apple-tv-beta)
+- [Artist release alerts](#artist-release-alerts)
 - [Command line](#command-line)
 - [Configuration](#configuration)
 - [Architecture](#architecture)
@@ -85,6 +86,23 @@ on request after verifying the digest.
 Run `cargo test -p am-ui --lib update::` for local fixtures. Run
 `cargo test -p am-ui --lib check_public_github_releases -- --ignored` for the live
 read-only public check.
+
+## Artist release alerts
+
+Use the bell on a catalog artist’s page or search under **Social → Following**.
+Soundjam stores catalog artist IDs, release metadata and unread status in
+`soundjam-following.json` in the local data directory. Following is independent
+of Apple Music favorites and the private Bluesky group.
+
+Soundjam checks the Apple Music catalog on launch and hourly while running.
+**Check Now** starts a manual refresh. The first check treats music already
+out when you follow an artist as read. Alerts cover dated albums, EPs and
+singles from the artist’s own release lists. Collaborations with the same
+catalog album ID appear once. Opening a release marks it read.
+
+Run `cargo test -p am-ui --lib following::` for local fixtures. On a machine
+with a GPU, `cargo test -p am-ui --lib following_preview -- --ignored` checks
+the desktop and compact views with synthetic data.
 
 ## Command line
 
