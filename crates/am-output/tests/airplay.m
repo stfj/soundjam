@@ -9,12 +9,18 @@
 static _Atomic size_t frames;
 static _Atomic bool failed;
 
-void am_airplay_render(uint64_t token, float *out, size_t count) {
+static _Atomic unsigned attempts;
+size_t am_airplay_render(uint64_t token, float *out, size_t count) {
+    // Simulate startup buffering, then a decoder returning partial chunks.
+    unsigned attempt = attempts++;
+    if (attempt < 6) return 0;
+    if (attempt % 7 == 0 && count > 1) count /= 2;
     for (size_t i = 0; i < count; i++) {
         out[i*2] = 0.125f;
         out[i*2+1] = -0.25f;
     }
     frames += count;
+    return count;
 }
 
 void am_airplay_error(uint64_t token, const char *error) {
@@ -96,10 +102,12 @@ int main(void) {
         am_airplay_start(1);
         // Cross the end of the circular buffer and drain any startup lookahead.
         if (!advances(20.0) || frames * Frame < History) return 4;
-        AVPlayerItem *old = player.currentItem;
-        am_airplay_discard(1, true);
-        waitFor(0.15);
-        if (player != selected || player.currentItem == old || !advances(0.6)) return 5;
+        for (int i = 0; i < 3; i++) {
+            AVPlayerItem *old = player.currentItem;
+            am_airplay_discard(1, true);
+            waitFor(0.15);
+            if (player != selected || player.currentItem == old || !advances(1.25)) return 5;
+        }
         am_airplay_discard(1, false);
         am_airplay_start(2);
         am_airplay_pause(1);

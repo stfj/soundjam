@@ -104,13 +104,13 @@ struct Feed {
 }
 
 impl Feed {
-    fn fill(&self, samples: &mut [f32]) {
+    fn fill(&self, samples: &mut [f32]) -> usize {
         samples.fill(0.0);
         let Ok(mut packer) = self.packer.lock() else {
-            return;
+            return 0;
         };
         if !self.running.load(Ordering::Acquire) {
-            return;
+            return 0;
         }
         let frames = samples.len() / CHANNELS;
         // SAFETY: Rust floats can represent all bit patterns. The packer fills
@@ -130,6 +130,7 @@ impl Feed {
         self.written.fetch_add(got as u64, Ordering::Relaxed);
         self.missed
             .fetch_add((frames - got) as u64, Ordering::Relaxed);
+        got
     }
 }
 
@@ -147,18 +148,23 @@ fn current(token: u64) -> Option<Arc<Feed>> {
 }
 
 #[no_mangle]
-unsafe extern "C" fn am_airplay_render(token: u64, out: *mut f32, frames: usize) {
+unsafe extern "C" fn am_airplay_render(token: u64, out: *mut f32, frames: usize) -> usize {
     // SAFETY: AMStream passes one aligned, writable chunk of its private ring.
     let samples = unsafe { std::slice::from_raw_parts_mut(out, frames * CHANNELS) };
     samples.fill(0.0);
     if let Some(feed) = current(token) {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| feed.fill(samples))).is_err() {
+        if let Ok(got) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| feed.fill(samples)))
+        {
+            return got;
+        } else {
             samples.fill(0.0);
             if let Ok(mut error) = feed.error.lock() {
                 *error = Some("AirPlay audio mixing failed".into());
             }
         }
     }
+    0
 }
 
 #[no_mangle]
@@ -299,10 +305,10 @@ mod tests {
         assert!(!sink.caps().bit_perfect());
         let feed = CURRENT.lock().unwrap().upgrade().unwrap();
         let mut data = [1.0; 4];
-        feed.fill(&mut data);
+        assert_eq!(feed.fill(&mut data), 0);
         assert_eq!(data, [0.0; 4]);
         feed.running.store(true, Ordering::Release);
-        feed.fill(&mut data);
+        assert_eq!(feed.fill(&mut data), 1);
         assert_eq!(data, [0.25, -0.25, 0.0, 0.0]);
         assert_eq!((sink.frames_written(), sink.underruns()), (1, 1));
         feed.running.store(false, Ordering::Release);

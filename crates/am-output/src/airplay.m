@@ -5,13 +5,14 @@
 #import <AVKit/AVKit.h>
 #import <AudioToolbox/CAFFile.h>
 
-extern void am_airplay_render(uint64_t token, float *out, size_t frames);
+extern size_t am_airplay_render(uint64_t token, float *out, size_t frames);
 extern void am_airplay_error(uint64_t token, const char *reason);
 
 // AVFoundation probes the header and tail before asking for sequential PCM.
-// The virtual file has space for a year. Only a short rewind window exists.
+// A day leaves ample room for continuous playback. Year-long CAF assets can
+// spend several seconds in the parser before requesting the first samples.
 enum { Rate = 44100, Frame = 8, Chunk = 1024, History = Rate * Frame * 20 };
-static const int64_t AudioBytes = (int64_t)Rate * Frame * 86400 * 365;
+static const int64_t AudioBytes = (int64_t)Rate * Frame * 86400;
 
 static NSData *header(void) {
     CAFFileHeader file = { CFSwapInt32HostToBig(kCAF_FileType), CFSwapInt16HostToBig(1), 0 };
@@ -50,6 +51,11 @@ static NSData *header(void) {
 @property(nonatomic) NSTimeInterval lastProgress;
 @property(nonatomic) NSTimeInterval lastTick;
 @property(nonatomic) double lastTime;
+@property(nonatomic) NSTimeInterval lastStartAttempt;
+@property(nonatomic) BOOL playing;
+@property(nonatomic) BOOL polling;
+@property(nonatomic) double clock;
+@property(nonatomic) BOOL waiting;
 @end
 
 @implementation AMStream
@@ -71,17 +77,36 @@ static NSData *header(void) {
     if (_timer) dispatch_source_cancel(_timer);
 }
 
-- (void)pump {
-    AVPlayer *player = self.player;
-    if (!player || !_token) return;
-    if (player.status == AVPlayerStatusFailed || player.currentItem.status == AVPlayerItemStatusFailed) {
+// Never call into AVPlayer on the resource loader queue. It can be
+// waiting for this queue to supply the next bytes, even while pausing.
+- (void)observePlayer {
+    if (_polling) return;
+    _polling = YES;
+    uint64_t generation = _token;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AVPlayer *player = self.player;
+        double time = CMTimeGetSeconds(player.currentTime);
+        BOOL waiting = player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
         NSError *error = player.currentItem.error ?: player.error;
-        am_airplay_error(_token, error.localizedDescription.UTF8String ?: "Playback failed");
-        _token = 0;
-        return;
-    }
-    double time = CMTimeGetSeconds(player.currentTime);
-    if (!isfinite(time) || time < 0) time = 0;
+        BOOL failed = player.status == AVPlayerStatusFailed || player.currentItem.status == AVPlayerItemStatusFailed;
+        dispatch_async(self.queue, ^{
+            self.polling = NO;
+            if (self.token != generation) return;
+            if (failed) {
+                am_airplay_error(generation, error.localizedDescription.UTF8String ?: "Playback failed");
+                self.token = 0;
+                return;
+            }
+            self.waiting = waiting;
+            if (isfinite(time) && time >= 0) self.clock = time;
+        });
+    });
+}
+
+- (void)pump {
+    if (!_token) return;
+    [self observePlayer];
+    double time = _clock;
     // Keep the UI close to the playback clock. If a receiver needs extra
     // prebuffering before starting, grow the window only while the clock waits.
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -94,11 +119,29 @@ static NSData *header(void) {
     // Allow more requests in bursts if AVFoundation is still buffering.
     double ahead = MIN(16.0, MAX(0.5, (now - _lastTick) * 8.0));
     int64_t limit = (int64_t)((time + ahead) * Rate) * Frame;
+    // A slow item replacement can consume the entire startup budget before
+    // the first range request. Give the decoder time to replenish its ring
+    // between bursts, and recheck the clock before pulling more audio.
+    limit = MIN(limit, _written + Chunk * Frame * 3);
     for (AVAssetResourceLoadingRequest *request in [_pending copy]) {
         [self serve:request limit:limit];
     }
+    // AVPlayer can wait indefinitely for a live mix to finish buffering.
+    // Once it has a second of data, start the waiting item. Check again on
+    // the main thread so this cannot restart a paused or discarded stream.
+    if (_written >= (time + 1.0) * Rate * Frame && now - _lastTick > 0.25 &&
+        now - _lastStartAttempt > 1.0 && _waiting) {
+        _lastStartAttempt = now;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AVPlayer *player = self.player;
+            if (self.playing && player.rate > 0 &&
+                player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) {
+                [player playImmediatelyAtRate:1];
+            }
+        });
+    }
     if (NSProcessInfo.processInfo.systemUptime - _lastProgress > 20) {
-        am_airplay_error(_token, "The receiver stalled. Select it in Control Center → Sound and choose Use Mac Route.");
+        am_airplay_error(_token, "The receiver stalled. Select it under Sound in Control Center and choose Use Mac Route.");
         _token = 0;
     }
 }
@@ -138,7 +181,10 @@ static NSData *header(void) {
                 size_t index = _written % History;
                 size_t frames = MIN((History-index)/Frame, Chunk);
                 float *dst = (float *)((uint8_t *)_ring.mutableBytes + index);
-                am_airplay_render(_token, dst, frames);
+                // Unlike a hardware callback we can wait for a temporarily
+                // empty decoder. Never commit synthetic silence to the cache.
+                frames = am_airplay_render(_token, dst, frames);
+                if (!frames) return;
                 _written += frames * Frame;
                 _lastProgress = NSProcessInfo.processInfo.systemUptime;
             }
@@ -174,6 +220,7 @@ static NSData *header(void) {
 }
 
 - (void)run:(uint64_t)token {
+    self.playing = token != 0;
     dispatch_async(_queue, ^{
         self.token = token;
         self.lastTick = self.lastProgress = NSProcessInfo.processInfo.systemUptime;
@@ -203,7 +250,7 @@ static void prepare(void) {
     if (!player) {
         player = [[AVPlayer alloc] init];
         player.allowsExternalPlayback = YES;
-        player.automaticallyWaitsToMinimizeStalling = NO;
+        player.automaticallyWaitsToMinimizeStalling = YES;
     }
     if (stream) return;
     stream = [[AMStream alloc] init];
@@ -213,7 +260,7 @@ static void prepare(void) {
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
     [asset.resourceLoader setDelegate:stream queue:stream.queue];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
-    item.preferredForwardBufferDuration = 0;
+    item.preferredForwardBufferDuration = 1.0;
     stream.player = player;
     [player replaceCurrentItemWithPlayerItem:item];
 }
@@ -227,21 +274,21 @@ void am_airplay_start(uint64_t token) {
         prepare();
         owner = token;
         [stream run:token];
-        [player playImmediatelyAtRate:1];
+        [player play];
     });
 }
 
 void am_airplay_pause(uint64_t token) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (owner != token) return;
-        [player pause];
         [stream run:0];
+        [player pause];
     });
 }
 
 static void discardItem(void) {
-    [player pause];
     [stream run:0];
+    [player pause];
     [player replaceCurrentItemWithPlayerItem:nil];
     stream = nil;
     owner = 0;
@@ -257,7 +304,7 @@ void am_airplay_discard(uint64_t token, bool resume) {
             prepare();
             owner = token;
             [stream run:token];
-            [player playImmediatelyAtRate:1];
+            [player play];
         }
     });
 }
