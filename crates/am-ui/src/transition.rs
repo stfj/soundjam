@@ -261,7 +261,7 @@ impl App {
         let audio = &self.services.config.lock().audio;
         // AutoMix leaves consecutive album tracks intact. Still prepare the
         // next song for a gapless handoff, just as in exclusive mode.
-        if audio.output_mode.is_exclusive()
+        if (!self.using_airplay() && audio.output_mode.is_exclusive())
             || audio.transition == Transition::AutoMix && album_goes_on(current, next)
         {
             return audio.gapless.then_some(Passage::Gapless);
@@ -282,6 +282,14 @@ impl App {
     /// Current format and output target used to key and invalidate preloader entries.
     pub(crate) fn preload_context(&self) -> am_applemusic::PreloadContext {
         let config = self.services.config.lock();
+        #[cfg(target_os = "macos")]
+        if self.using_airplay() {
+            return am_applemusic::PreloadContext::new(
+                config.apple_music.format,
+                false,
+                Some(am_output::airplay::KEY.into()),
+            );
+        }
         am_applemusic::PreloadContext::new(
             config.apple_music.format,
             config.audio.output_mode.is_exclusive(),
@@ -298,17 +306,9 @@ impl App {
 
     /// Synchronizes the 2-tier background preloader with the upcoming queue window.
     pub(crate) fn sync_preload_window(&self) {
-        let (preload_count, context) = {
-            let config = self.services.config.lock();
-            (
-                usize::from(config.apple_music.preload_count.min(5)),
-                am_applemusic::PreloadContext::new(
-                    config.apple_music.format,
-                    config.audio.output_mode.is_exclusive(),
-                    config.audio.device.clone(),
-                ),
-            )
-        };
+        let preload_count =
+            usize::from(self.services.config.lock().apple_music.preload_count.min(5));
+        let context = self.preload_context();
         if preload_count == 0
             || self.repeat == Repeat::One
             || self.on_radio()

@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="crates/am-ui/assets/app-icon.png" width="128" alt="The app icon"/>
+<img src="crates/am-ui/assets/soundjam.png" width="128" alt="Soundjam"/>
 
-# apple-music-rust
+# Soundjam
+
+A fork of [apple-music-rust](https://github.com/cheditx/apple-music-rust).
 
 ### *Apple Music on your PC, the way it feels on an iPhone.*
 
@@ -10,7 +12,7 @@ A native desktop player for **your own Apple Music subscription**, written in **
 **lossless up to 24-bit / 192 kHz on Windows and Linux**, animated lyrics, liquid glass that takes the colours<br/>
 of the song, a studio equalizer, DJ-style transitions and sped up / slowed + reverb, live.
 
-[![CI](https://github.com/cheditx/apple-music-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/cheditx/apple-music-rust/actions/workflows/ci.yml)
+[![CI](https://github.com/stfj/soundjam/actions/workflows/ci.yml/badge.svg)](https://github.com/stfj/soundjam/actions/workflows/ci.yml)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 ![Linux](https://img.shields.io/badge/Linux-Wayland%20%7C%20X11-FCC624)
 ![Lossless up to 24-bit 192 kHz](https://img.shields.io/badge/Lossless-24--bit%20%2F%20192%20kHz-1DB9A0)
@@ -47,6 +49,14 @@ on both systems: pick it once and every song that has it plays that way.
 - **No guessing.** Click the badge in the player bar and read the codec, bits and frequency really playing, not the ones promised.
 - **Never a silent song.** If a song doesn't exist in the format you chose, the best one available plays, and the badge says so.
 - **Your DAC gets its due.** Above 48 kHz you need headphones or a DAC that support it.
+
+### AirPlay on macOS
+
+Click **AirPlay** in the player bar or go to **Settings → Audio Quality → AirPlay**.
+Click the speaker picker in the dialog, select a speaker or TV, then click **Use AirPlay**.
+Without a selected receiver, the sound plays locally. Reopen **AirPlay** to change speakers
+or choose **Return to Mac**. AirPlay uses the shared stereo mix at 44.1 kHz.
+The app keeps your local device and bit-perfect preferences for when you switch back or relaunch.
 
 ### Bit-perfect output
 
@@ -296,13 +306,14 @@ A fair question for anything that asks for your Apple password. Here is what the
 - **It isn't an official app.** It relies on Apple services that aren't documented for others. They can change and break it, and using it may go against [Apple's terms](https://www.apple.com/legal/internet-services/itunes/). We can't rule out consequences for your account.
 - **Saved credentials require encryption.** The app uses macOS Keychain, Linux Secret Service, Windows DPAPI or Android Keystore. If secure storage is unavailable, saving fails. When upgrading, keep your keyring unlocked so the app can encrypt older files. A failed migration leaves the original file in place. Never share the app's data folder. Signing out removes the session and keeps the device profiles.
 - **Logs can contain your email address.** Look before attaching one to an issue.
-- **Only trust this repository.** The official downloads are only in its [Releases](https://github.com/cheditx/apple-music-rust/releases): an `.exe` found elsewhere isn't ours.
+- **Updates are manual.** Soundjam keeps automatic GitHub update checks disabled. Build from this checkout to include the local changes.
 
 ## Install it
 
 ### Download
 
-Take the file for your system from the [latest release](https://github.com/cheditx/apple-music-rust/releases/latest).
+For this fork, [build Soundjam locally](#build-soundjam-on-an-apple-silicon-mac).
+The original project publishes the following files in its [upstream releases](https://github.com/cheditx/apple-music-rust/releases/latest).
 
 | System | File | How to start it |
 |---|---|---|
@@ -324,13 +335,24 @@ Take the file for your system from the [latest release](https://github.com/chedi
 - **Linux** needs glibc 2.35 or newer, as in Ubuntu 22.04, Debian 12 and any recent Fedora or Arch, with a Vulkan driver, which desktop systems normally have.
 - **AppImage** still uses your system's glibc 2.35+, Vulkan, and xkbcommon; on NixOS, run it with `appimage-run`.
 
+### Build Soundjam on an Apple Silicon Mac
+
+With Rust and the Xcode command line tools installed, run these commands from the project directory.
+
+```sh
+cargo build --release --locked -p am-app --target aarch64-apple-darwin
+bash scripts/package-macos.sh target/aarch64-apple-darwin/release/apple-music-rust macos-arm64
+```
+
+The locally signed app is in `dist/Soundjam-macos-arm64.zip`.
+
 ### Build it on Linux
 
 The same commands work on **Fedora**, **Ubuntu**, **Debian**, **Linux Mint**, **Pop!_OS**, **Arch**, **Manjaro** and **openSUSE**. You only need `git`.
 
 ```bash
-git clone https://github.com/cheditx/apple-music-rust.git
-cd apple-music-rust
+git clone https://github.com/stfj/soundjam.git
+cd soundjam
 bash scripts/install-linux.sh
 ```
 
@@ -385,14 +407,14 @@ sudo zypper install gcc git pkgconf-pkg-config alsa-devel libxkbcommon-devel lib
 You need [Rust](https://rustup.rs) 1.90 or newer and the *Desktop development with C++* tools of Visual Studio.
 
 ```powershell
-git clone https://github.com/cheditx/apple-music-rust.git
-cd apple-music-rust
+git clone https://github.com/stfj/soundjam.git
+cd soundjam
 cargo build --release -p am-app
 ```
 
 The app is `target\release\apple-music-rust.exe`.
 
-Found a problem? [Open an issue](https://github.com/cheditx/apple-music-rust/issues).
+Found a problem? [Open an issue](https://github.com/stfj/soundjam/issues).
 
 ## Keyboard
 

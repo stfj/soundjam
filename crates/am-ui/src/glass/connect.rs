@@ -137,7 +137,7 @@ impl GlassApp {
             .collect();
         if others.is_empty() {
             ui.secondary(tr(
-                "No other devices. Turn this on in Apple Music Rust on another device of the same network.",
+                "No other devices. Turn this on in Soundjam on another device of the same network.",
             ));
         }
         for device in others {

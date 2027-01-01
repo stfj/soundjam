@@ -28,7 +28,7 @@ tree() {
   cat > "$root/usr/share/applications/apple-music-rust.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Apple Music Rust
+Name=Soundjam
 Comment=$SUMMARY
 Exec=apple-music-rust
 Icon=apple-music-rust

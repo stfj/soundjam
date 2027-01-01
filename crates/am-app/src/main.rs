@@ -134,7 +134,7 @@ fn show_error(error: &anyhow::Error) {
         let text = am_ui::copy_app_notice(language.as_deref(), &folder);
         (text, MB_ICONWARNING)
     } else {
-        let text = format!("Apple Music Rust could not start.\n\n{error:#}");
+        let text = format!("Soundjam could not start.\n\n{error:#}");
         (text, MB_ICONERROR)
     };
     // SAFETY: both texts end with a null and live until the call returns.
@@ -142,7 +142,7 @@ fn show_error(error: &anyhow::Error) {
         MessageBoxW(
             None,
             &HSTRING::from(text),
-            w!("Apple Music Rust"),
+            w!("Soundjam"),
             MB_OK | MB_SETFOREGROUND | icon,
         );
     }
@@ -198,7 +198,7 @@ fn run() -> Result<()> {
     let _com = am_output::init_com_sta()?;
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("apple-music-rust {VERSION}");
+        println!("Soundjam {VERSION}");
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1152,7 +1152,7 @@ fn init_logging(paths: &Paths) -> Result<()> {
 
 fn print_help() {
     println!(
-        "apple-music-rust {VERSION}
+        "Soundjam {VERSION}
 
 A desktop client for Apple Music in Rust, with lossless output and AutoMix.
 

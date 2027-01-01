@@ -7,7 +7,7 @@ mod native {
         RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
     };
 
-    const NAME: &str = "Apple Music Rust";
+    const NAME: &str = "Soundjam";
     const CLASS: &str = "AppleMusicRust.Link";
     const APP: &str = r"Software\AppleMusicRust\Capabilities";
     /// Those the links of Apple Music come with.

@@ -449,8 +449,7 @@ impl GlassApp {
         }
         ui.painter().fill(area, 0.0, look::page().alpha(present));
         let center = area.center();
-        let apple = look::text().alpha(present);
-        logo::draw_apple(&mut ui, center - vec2(0.0, 26.0), 56.0, apple);
+        logo::icon(&mut ui, center - vec2(0.0, 26.0), 84.0, present);
         // Most of the times the answer comes before there is something to wait for.
         if checking && ui.ctx.time - since > 0.6 {
             spinner(&mut ui, center + vec2(0.0, 40.0), look::secondary());

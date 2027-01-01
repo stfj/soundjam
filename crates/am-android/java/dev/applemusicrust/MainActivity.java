@@ -425,7 +425,7 @@ public class MainActivity extends NativeActivity {
     private void writeClipboardOnMainThread(String text) {
         ClipboardManager cm = getSystemService(ClipboardManager.class);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("Apple Music Rust", text));
+            cm.setPrimaryClip(ClipData.newPlainText("Soundjam", text));
         }
     }
 }

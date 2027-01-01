@@ -1645,9 +1645,11 @@ fn control_loop(
                     let quality = deck.origin;
                     let path = ctl.path_of(&quality, &deck.quality, false);
                     // A paused song stays silent on the new output too.
-                    if playing {
-                        if let Some(sink) = ctl.sink.as_mut() {
+                    if let Some(sink) = ctl.sink.as_mut() {
+                        if playing {
                             let _ = sink.start();
+                        } else {
+                            let _ = sink.stop();
                         }
                     }
                     let _ = events.send(Event::Prepared {
@@ -1952,6 +1954,9 @@ fn seek(ctl: &mut Control, to: Duration, events: &Sender<Event>) {
         // Drop what is queued and move the cursor now, so the position and the
         // audio agree immediately instead of after the ring drains.
         deck.jump(to);
+        if let Some(sink) = ctl.sink.as_mut() {
+            sink.discard_buffered();
+        }
         let mut m = ctl.mixer.lock();
         // A song that came in with a mix counts its frames in another way from
         // here on.
@@ -2191,6 +2196,17 @@ fn report_position(ctl: &mut Control, events: &Sender<Event>) {
         let since = *ctl.idle.get_or_insert_with(Instant::now);
         if since.elapsed() > KEPT {
             ctl.release();
+        }
+    }
+    // Let the last buffered frames play out before stopping an idle AirPlay
+    // stream. A new deck calls start() on the same player and selected route.
+    #[cfg(target_os = "macos")]
+    if over && ctl.config.device.as_deref() == Some(am_output::airplay::KEY) {
+        let since = *ctl.idle.get_or_insert_with(Instant::now);
+        if since.elapsed() > KEPT {
+            if let Some(sink) = ctl.sink.as_mut().filter(|s| s.is_running()) {
+                let _ = sink.stop();
+            }
         }
     }
     let m = ctl.mixer.lock();
@@ -2457,6 +2473,9 @@ fn load_deck(
     };
     if let Some(old) = old {
         old.retire();
+        if let Some(sink) = ctl.sink.as_mut() {
+            sink.discard_buffered();
+        }
     }
     drop(retired);
     ctl.ended_reported = false;

@@ -18,6 +18,8 @@
 //! capability we *report*, never something we hide (see [`SinkCaps`]).
 
 #[cfg(target_os = "macos")]
+pub mod airplay;
+#[cfg(target_os = "macos")]
 pub mod coreaudio;
 pub mod fmt;
 pub mod priority;
@@ -130,6 +132,8 @@ pub trait AudioSink: Send {
     fn is_running(&self) -> bool;
     fn start(&mut self) -> Result<(), OutputError>;
     fn stop(&mut self) -> Result<(), OutputError>;
+    /// Forget any buffered audio after a seek or manual track change.
+    fn discard_buffered(&mut self) {}
     /// Frames written since the stream opened; used by the diagnostics panel.
     fn frames_written(&self) -> u64;
     /// Frames that were requested but not delivered by the engine.
@@ -210,6 +214,10 @@ pub fn open(
     request: &OpenRequest,
     packer: Box<dyn Packer>,
 ) -> Result<Box<dyn AudioSink>, OutputError> {
+    #[cfg(target_os = "macos")]
+    if request.device.as_deref() == Some(airplay::KEY) {
+        return airplay::open(request, packer);
+    }
     match request.mode {
         OpenMode::Shared => shared::open(request, packer),
         OpenMode::Exclusive => exclusive::open(request, packer),
@@ -252,6 +260,10 @@ fn wanted<'a>(devices: &'a [DeviceInfo], key: Option<&str>) -> Option<&'a Device
 /// The device to open in `mode`: `key`, or the default one. Unlike
 /// [`enumerate_for`], it does not wait for the other devices.
 pub fn find_for(mode: OpenMode, key: Option<&str>) -> Result<Option<DeviceInfo>, OutputError> {
+    #[cfg(target_os = "macos")]
+    if mode == OpenMode::Shared && key == Some(airplay::KEY) {
+        return Ok(Some(airplay::device()));
+    }
     match mode {
         OpenMode::Shared => shared::find(key),
         OpenMode::Exclusive => Ok(wanted(&enumerate_for(mode)?, key).cloned()),

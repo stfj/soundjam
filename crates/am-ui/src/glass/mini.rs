@@ -280,7 +280,7 @@ impl GlassApp {
     fn mini_titles(&self, ui: &mut Ui, app: &App, lines: [Rect; 2], centred: bool) {
         let (title, artist) = match &app.now {
             Some(track) => (track.title.as_str(), track.artist.as_str()),
-            None => ("Apple Music", tr("Choose a song to start")),
+            None => ("Soundjam", tr("Choose a song to start")),
         };
         let bright = crate::song_tone::text(ui.surface.text_color());
         let soft = ui.surface.secondary_color();

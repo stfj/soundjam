@@ -783,6 +783,8 @@ pub enum Message {
     ToggleSidebarSection(SidebarSection),
     LoadDevices,
     DevicesLoaded(Result<Vec<DeviceInfo>, String>),
+    #[cfg(target_os = "macos")]
+    AirPlayChoice(Result<bool, &'static str>),
     SelectDevice(Option<String>),
     ToggleBitPerfect,
     /// The outputs of the mode just chosen, with the key and the name of the one in use.
@@ -1533,6 +1535,8 @@ pub struct App {
     /// When the theme of the system was last looked up.
     theme_checked: Instant,
     path: PathReport,
+    #[cfg(target_os = "macos")]
+    airplay: bool,
     devices: Vec<DeviceInfo>,
     lyrics: Vec<am_applemusic::lyrics::LyricLine>,
     /// Apple answered that the current song has no lyrics.
@@ -1867,6 +1871,8 @@ impl App {
                 .unwrap_or(config.ui.dark),
             theme_checked: Instant::now(),
             path: PathReport::empty(),
+            #[cfg(target_os = "macos")]
+            airplay: false,
             devices: Vec::new(),
             lyrics: Vec::new(),
             lyrics_missing: false,
@@ -4168,7 +4174,8 @@ impl App {
                 config.ui.follow_system_theme = appearance == Appearance::System;
             }
             Message::LoadDevices => {
-                let mode = self.open_mode();
+                // The hardware list always belongs to the saved Mac output.
+                let mode = self.hardware_mode();
                 return Task::perform(
                     async move { am_output::enumerate_for(mode).map_err(|e| e.to_string()) },
                     Message::DevicesLoaded,
@@ -4178,7 +4185,14 @@ impl App {
                 Ok(devices) => self.devices = devices,
                 Err(e) => self.error = Some(e),
             },
+            #[cfg(target_os = "macos")]
+            Message::AirPlayChoice(result) => match result {
+                Ok(active) => self.set_airplay(active),
+                Err(message) => self.error = Some(message.into()),
+            },
             Message::SelectDevice(key) => {
+                #[cfg(target_os = "macos")]
+                self.leave_airplay();
                 let device = {
                     let mut config = self.services.config.lock();
                     config.audio.device = key;

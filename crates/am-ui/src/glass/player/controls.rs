@@ -13,11 +13,23 @@ pub(in crate::glass) fn transport_width(show: PlayerButtons, modes: bool) -> f32
     CONTROL + (CONTROL + 4.0) * optional.into_iter().filter(|v| *v).count() as f32
 }
 
+pub(super) const WIDE_MIN: f32 = if cfg!(target_os = "macos") {
+    636.0
+} else {
+    600.0
+};
+
 pub(super) fn trailing_width(show: PlayerButtons, roomy: bool) -> f32 {
-    let icons = [show.effects, show.connect, show.queue, show.lyrics]
-        .into_iter()
-        .filter(|v| *v)
-        .count();
+    let icons = [
+        cfg!(target_os = "macos"),
+        show.effects,
+        show.connect,
+        show.queue,
+        show.lyrics,
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count();
     let volume = if !show.volume {
         0.0
     } else if roomy {
@@ -168,8 +180,13 @@ mod tests {
     fn all_combinations_fit_and_leave_room_for_play() {
         let defaults = PlayerButtons::default();
         assert_eq!(transport_width(defaults, true), 176.);
-        assert_eq!(trailing_width(defaults, true), 268.);
-        assert_eq!(trailing_width(defaults, false), 176.);
+        let extra = if cfg!(target_os = "macos") {
+            CONTROL + 4.
+        } else {
+            0.
+        };
+        assert_eq!(trailing_width(defaults, true), 268. + extra);
+        assert_eq!(trailing_width(defaults, false), 176. + extra);
         for mask in 0..2048 {
             let on = |i: u32| mask & (1 << i) != 0;
             let show = PlayerButtons {
@@ -187,7 +204,7 @@ mod tests {
             };
             let left = transport_width(show, true);
             assert!((CONTROL..=176.).contains(&left));
-            for (width, roomy) in [(600., false), (860., true)] {
+            for (width, roomy) in [(WIDE_MIN, false), (860., true)] {
                 let right = trailing_width(show, roomy);
                 assert!(right >= 0. && width - left - right - 40. >= 208.);
             }

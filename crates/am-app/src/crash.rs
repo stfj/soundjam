@@ -53,7 +53,7 @@ fn show(text: &str, saved: Option<&Path>) {
         MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
     };
 
-    let mut message = format!("Apple Music Rust stopped because of an error.\n\n{text}");
+    let mut message = format!("Soundjam stopped because of an error.\n\n{text}");
     if let Some(path) = saved {
         message.push_str(&format!("\n\nSaved in {}", path.display()));
     }
@@ -65,7 +65,7 @@ fn show(text: &str, saved: Option<&Path>) {
             MessageBoxW(
                 None,
                 &HSTRING::from(message),
-                w!("Apple Music Rust"),
+                w!("Soundjam"),
                 MB_OK | MB_SETFOREGROUND | MB_ICONERROR,
             );
         }

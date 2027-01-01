@@ -29,7 +29,10 @@ fn trailing(area: Rect, show: PlayerButtons) -> Rect {
         show.queue,
         show.volume,
     ];
-    let count = buttons.into_iter().filter(|shown| *shown).count() + 2;
+    // One mini player button at most, plus the macOS route picker.
+    let count = buttons.into_iter().filter(|shown| *shown).count()
+        + usize::from(super::super::mini_player::OFFERED || super::super::mini::OFFERED)
+        + usize::from(cfg!(target_os = "macos"));
     let width = ((CONTROL + 4.0) * count as f32 - 4.0).max(0.0);
     let top = area.center().y - CONTROL * 0.5;
     rect(area.max.x - GAP - width, top, width, CONTROL)
@@ -65,6 +68,8 @@ impl GlassApp {
                 let heart = ui.allocate(vec2(CONTROL, CONTROL));
                 self.favourite_button(ui, app, heart);
             }
+            #[cfg(target_os = "macos")]
+            self.airplay_button(ui, app);
             if show.effects {
                 self.effects_button(ui, app, "bar");
             }

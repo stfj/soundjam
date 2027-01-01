@@ -415,10 +415,8 @@ impl GlassApp {
                         (tr("Apple Music links open in this app."), tr("Change"))
                     } else {
                         (
-                            tr(
-                                "Choose “Apple Music Rust” on the Windows page that opens: links \
-                                 from other programs will come here instead of the original app.",
-                            ),
+                            tr("Choose “Soundjam” on the Windows page that opens: links \
+                                 from other programs will come here instead of the original app."),
                             tr("Choose"),
                         )
                     };
@@ -533,7 +531,7 @@ impl GlassApp {
                     self.send(Message::OpenLogs);
                 }
             }),
-            Page::About => group(ui, "Apple Music Rust", |ui| {
+            Page::About => group(ui, "Soundjam", |ui| {
                 row(ui, tr("Version"), "", 130.0, |ui, width| {
                     let soft = ui.surface.secondary_color();
                     let text = env!("CARGO_PKG_VERSION");
@@ -542,7 +540,7 @@ impl GlassApp {
                     let at = place + vec2(width - layout.size.x, (CONTROL - layout.size.y) * 0.5);
                     ui.painter().text(at, &layout, soft);
                 });
-                if button(ui, "GitHub", "cheditx/apple-music-rust", tr("Open")) {
+                if button(ui, "GitHub", "stfj/soundjam", tr("Open")) {
                     self.send(Message::OpenLink(env!("CARGO_PKG_REPOSITORY").into()));
                 }
             }),
@@ -944,7 +942,7 @@ impl GlassApp {
     fn playback_settings(&mut self, ui: &mut Ui, app: &App, config: &am_config::Config) {
         group(ui, "", |ui| {
             let chosen = config.audio.transition;
-            let direct = config.audio.output_mode.is_exclusive();
+            let direct = !app.using_airplay() && config.audio.output_mode.is_exclusive();
             let text = match chosen {
                 Transition::None => tr("Songs follow one another with no transition."),
                 _ if direct => {
@@ -1103,19 +1101,35 @@ impl GlassApp {
     }
 
     fn output_settings(&mut self, ui: &mut Ui, app: &App, config: &am_config::Config) {
-        self.choose_output(ui, &app.devices, &config.audio);
-        let direct = config.audio.output_mode.is_exclusive();
-        let text = tr(
-            "The sound card receives the exact samples of the song, at its own rate. \
+        #[cfg(target_os = "macos")]
+        {
+            let (text, label) = if app.using_airplay() {
+                (
+                    "AirPlay output is enabled. Bit-perfect playback is suspended.",
+                    "Change…",
+                )
+            } else {
+                ("Play on an AirPlay speaker or TV.", "Choose…")
+            };
+            if button(ui, "AirPlay", tr(text), tr(label)) {
+                self.choose_airplay(app);
+            }
+        }
+        if !app.using_airplay() {
+            self.choose_output(ui, &app.devices, &config.audio);
+            let direct = config.audio.output_mode.is_exclusive();
+            let text = tr(
+                "The sound card receives the exact samples of the song, at its own rate. \
              Equalizer, effects, even volume and transitions are skipped, the volume of \
              the system may not count and the other apps are silent while music plays.",
-        );
-        if switch(ui, "Bit-perfect", text, direct) {
-            self.send(Message::ToggleBitPerfect);
-        }
-        if direct {
-            let (title, text) = verdict(app.path(), app.transport);
-            row(ui, title, &text, 0.0, |_, _| ());
+            );
+            if switch(ui, "Bit-perfect", text, direct) {
+                self.send(Message::ToggleBitPerfect);
+            }
+            if direct {
+                let (title, text) = verdict(app.path(), app.transport);
+                row(ui, title, &text, 0.0, |_, _| ());
+            }
         }
         if !cfg!(target_os = "android") {
             let step = config.audio.volume_step;

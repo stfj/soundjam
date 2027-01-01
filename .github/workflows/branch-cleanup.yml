@@ -2,14 +2,12 @@ name: branch cleanup
 
 # Removes the branches whose work is already in main (see the script for the exact rule).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       dry_run:
         description: Only list what would be deleted
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: branch-cleanup

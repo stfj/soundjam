@@ -157,7 +157,7 @@ impl Root {
 
     #[zbus(property)]
     fn identity(&self) -> &str {
-        "Apple Music Rust"
+        "Soundjam"
     }
 
     /// The name of the file that `scripts/install-linux.sh` writes, for the icon.

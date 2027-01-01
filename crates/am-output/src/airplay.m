@@ -1,0 +1,304 @@
+// AVRoutePickerView on macOS routes an AVPlayer. Feed it the mix as a
+// seekable Core Audio stream in memory. No HTTP server or temporary music files.
+#import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
+#import <AudioToolbox/CAFFile.h>
+
+extern void am_airplay_render(uint64_t token, float *out, size_t frames);
+extern void am_airplay_error(uint64_t token, const char *reason);
+
+// AVFoundation probes the header and tail before asking for sequential PCM.
+// The virtual file has space for a year. Only a short rewind window exists.
+enum { Rate = 44100, Frame = 8, Chunk = 1024, History = Rate * Frame * 10 };
+static const int64_t AudioBytes = (int64_t)Rate * Frame * 86400 * 365;
+
+static NSData *header(void) {
+    CAFFileHeader file = { CFSwapInt32HostToBig(kCAF_FileType), CFSwapInt16HostToBig(1), 0 };
+    CAFChunkHeader desc = { CFSwapInt32HostToBig(kCAF_StreamDescriptionChunkID),
+                            (int64_t)CFSwapInt64HostToBig(sizeof(CAFAudioDescription)) };
+    CAFAudioDescription format = {
+        .mFormatID = CFSwapInt32HostToBig(kAudioFormatLinearPCM),
+        .mFormatFlags = CFSwapInt32HostToBig(kCAFLinearPCMFormatFlagIsFloat |
+                                            kCAFLinearPCMFormatFlagIsLittleEndian),
+        .mBytesPerPacket = CFSwapInt32HostToBig(Frame),
+        .mFramesPerPacket = CFSwapInt32HostToBig(1),
+        .mChannelsPerFrame = CFSwapInt32HostToBig(2),
+        .mBitsPerChannel = CFSwapInt32HostToBig(32)
+    };
+    CFSwappedFloat64 rate = CFConvertDoubleHostToSwapped(Rate);
+    memcpy(&format.mSampleRate, &rate, sizeof(rate));
+    CAFChunkHeader data = { CFSwapInt32HostToBig(kCAF_AudioDataChunkID),
+                            (int64_t)CFSwapInt64HostToBig(AudioBytes + 4) };
+    NSMutableData *bytes = [NSMutableData dataWithBytes:&file length:sizeof(file)];
+    [bytes appendBytes:&desc length:sizeof(desc)];
+    [bytes appendBytes:&format length:sizeof(format)];
+    [bytes appendBytes:&data length:sizeof(data)];
+    [bytes increaseLengthBy:4]; // edit count
+    return bytes;
+}
+
+@interface AMStream : NSObject <AVAssetResourceLoaderDelegate>
+@property(nonatomic, weak) AVPlayer *player;
+@property(nonatomic, strong) dispatch_queue_t queue;
+@property(nonatomic, strong) dispatch_source_t timer;
+@property(nonatomic, strong) NSMutableArray<AVAssetResourceLoadingRequest *> *pending;
+@property(nonatomic, strong) NSData *prefix;
+@property(nonatomic, strong) NSMutableData *ring;
+@property(nonatomic) int64_t written;
+@property(nonatomic) uint64_t token;
+@property(nonatomic) NSTimeInterval lastProgress;
+@property(nonatomic) NSTimeInterval lastTick;
+@property(nonatomic) double lastTime;
+@end
+
+@implementation AMStream
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _queue = dispatch_queue_create("dev.apple-music-rust.audio.airplay", DISPATCH_QUEUE_SERIAL);
+        _pending = [NSMutableArray array];
+        _prefix = header();
+        _ring = [NSMutableData dataWithLength:History];
+        // Give the audio parser a small silent pre-roll so that it can prepare
+        // the item while the speaker sheet is open, before the user confirms.
+        _written = 128 * 1024;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_timer) dispatch_source_cancel(_timer);
+}
+
+- (void)pump {
+    AVPlayer *player = self.player;
+    if (!player || !_token) return;
+    if (player.status == AVPlayerStatusFailed || player.currentItem.status == AVPlayerItemStatusFailed) {
+        NSError *error = player.currentItem.error ?: player.error;
+        am_airplay_error(_token, error.localizedDescription.UTF8String ?: "Playback failed");
+        _token = 0;
+        return;
+    }
+    double time = CMTimeGetSeconds(player.currentTime);
+    if (!isfinite(time) || time < 0) time = 0;
+    // Keep the UI close to the playback clock. If a receiver needs extra
+    // prebuffering before starting, grow the window only while the clock waits.
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (time != _lastTime) {
+        _lastTime = time;
+        _lastTick = now;
+    }
+    double ahead = MIN(3.0, MAX(1.0 / 3.0, now - _lastTick));
+    int64_t limit = (int64_t)((time + ahead) * Rate) * Frame;
+    for (AVAssetResourceLoadingRequest *request in [_pending copy]) {
+        [self serve:request limit:limit];
+    }
+    if (NSProcessInfo.processInfo.systemUptime - _lastProgress > 20) {
+        am_airplay_error(_token, "The player stopped requesting audio. Choose an output again.");
+        _token = 0;
+    }
+}
+
+// Runs only on the loader queue. Repeated range reads use cached samples
+// instead of advancing the mixer twice.
+- (void)serve:(AVAssetResourceLoadingRequest *)request limit:(int64_t)limit {
+    AVAssetResourceLoadingDataRequest *data = request.dataRequest;
+    if (request.cancelled || request.finished) {
+        [_pending removeObject:request];
+        return;
+    }
+    int64_t start = _prefix.length;
+    int64_t size = start + AudioBytes;
+    int64_t end = data.requestsAllDataToEndOfResource ? size :
+                  MIN(size, data.requestedOffset + data.requestedLength);
+    while (data.currentOffset < end) {
+        int64_t offset = data.currentOffset;
+        int64_t count = MIN(end - offset, Chunk * Frame);
+        if (offset < start) {
+            [data respondWithData:[_prefix subdataWithRange:NSMakeRange(offset, MIN(count, start-offset))]];
+        } else if (offset > start + _written + History) {
+            // Format sniffers probe distant offsets, including the end of
+            // the asset. Never advance the song for those speculative reads.
+            if (offset - data.requestedOffset >= 128 * 1024) return;
+            [data respondWithData:[NSMutableData dataWithLength:count]];
+        } else {
+            int64_t pos = offset - start;
+            if (pos < _written - History) {
+                [request finishLoadingWithError:[NSError errorWithDomain:NSURLErrorDomain
+                     code:NSURLErrorCannotDecodeContentData userInfo:nil]];
+                [_pending removeObject:request];
+                return;
+            }
+            while (pos >= _written) {
+                if (!_token || _written >= limit) return;
+                size_t index = _written % History;
+                size_t frames = MIN((History-index)/Frame, Chunk);
+                float *dst = (float *)((uint8_t *)_ring.mutableBytes + index);
+                am_airplay_render(_token, dst, frames);
+                _written += frames * Frame;
+                _lastProgress = NSProcessInfo.processInfo.systemUptime;
+            }
+            int64_t index = pos % History;
+            count = MIN(count, MIN(_written - pos, History - index));
+            [data respondWithData:[_ring subdataWithRange:NSMakeRange(index, count)]];
+        }
+        if (data.currentOffset <= offset) return;
+    }
+    [request finishLoading];
+    [_pending removeObject:request];
+}
+
+- (BOOL)resourceLoader:(AVAssetResourceLoader *)loader
+    shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)request {
+    AVAssetResourceLoadingContentInformationRequest *info = request.contentInformationRequest;
+    info.contentType = @"com.apple.coreaudio-format";
+    info.contentLength = _prefix.length + AudioBytes;
+    info.byteRangeAccessSupported = YES;
+    if (!request.dataRequest) {
+        [request finishLoading];
+    } else {
+        [_pending addObject:request];
+        [self serve:request limit:0];
+        [self pump];
+    }
+    return YES;
+}
+
+- (void)resourceLoader:(AVAssetResourceLoader *)loader
+    didCancelLoadingRequest:(AVAssetResourceLoadingRequest *)request {
+    [_pending removeObject:request];
+}
+
+- (void)run:(uint64_t)token {
+    dispatch_async(_queue, ^{
+        self.token = token;
+        self.lastTick = self.lastProgress = NSProcessInfo.processInfo.systemUptime;
+        if (token && !self.timer) {
+            __weak AMStream *weak = self;
+            self.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
+            dispatch_source_set_timer(self.timer, DISPATCH_TIME_NOW, 20*NSEC_PER_MSEC, 3*NSEC_PER_MSEC);
+            dispatch_source_set_event_handler(self.timer, ^{ [weak pump]; });
+            dispatch_resume(self.timer);
+        } else if (!token && self.timer) {
+            dispatch_source_cancel(self.timer);
+            self.timer = nil;
+        }
+    });
+}
+@end
+
+// The picker and the playing item must share a player for the entire session.
+// UI and transport changes are serialized on AppKit's main queue.
+static AVPlayer *player;
+static AMStream *stream;
+static uint64_t owner;
+
+static void prepare(void) {
+    if (!player) {
+        player = [[AVPlayer alloc] init];
+        player.allowsExternalPlayback = YES;
+        player.automaticallyWaitsToMinimizeStalling = NO;
+    }
+    if (stream) return;
+    stream = [[AMStream alloc] init];
+    NSURL *url = [NSURL URLWithString:@"am-airplay://local/mix.caf"];
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+    [asset.resourceLoader setDelegate:stream queue:stream.queue];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
+    item.preferredForwardBufferDuration = 0.35;
+    stream.player = player;
+    [player replaceCurrentItemWithPlayerItem:item];
+}
+
+void am_airplay_start(uint64_t token) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!player) {
+            am_airplay_error(token, "Open the AirPlay picker to choose a speaker.");
+            return;
+        }
+        prepare();
+        owner = token;
+        [stream run:token];
+        [player playImmediatelyAtRate:1];
+    });
+}
+
+void am_airplay_pause(uint64_t token) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (owner != token) return;
+        [player pause];
+        [stream run:0];
+    });
+}
+
+static void discardItem(void) {
+    [player pause];
+    [stream run:0];
+    [player replaceCurrentItemWithPlayerItem:nil];
+    stream = nil;
+    owner = 0;
+}
+
+// A seek, explicit track replacement, or stop must not replay samples from
+// the previous timeline. Keep the player itself so AVKit keeps the route.
+void am_airplay_discard(uint64_t token, bool resume) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (owner != token) return;
+        discardItem();
+        if (resume) {
+            prepare();
+            owner = token;
+            [stream run:token];
+            [player playImmediatelyAtRate:1];
+        }
+    });
+}
+
+static void closePlayer(void) {
+    discardItem();
+    player = nil;
+}
+
+void am_airplay_close(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ closePlayer(); });
+}
+
+// Leave the current output alone until the user explicitly switches. The
+// native picker handles discovery, pairing codes and receiver selection.
+void am_airplay_choose(bool active, void *context, void (*finish)(void *, int)) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
+        if (!window || window.attachedSheet) {
+            finish(context, -1);
+            return;
+        }
+        prepare();
+        NSAlert *sheet = [NSAlert new];
+        sheet.messageText = @"AirPlay";
+        sheet.icon = [NSImage imageWithSystemSymbolName:@"airplayaudio" accessibilityDescription:@"AirPlay"];
+        sheet.informativeText = active
+            ? @"Use the AirPlay button below to change speakers. Return to Mac restores your previous audio output."
+            : @"Click the AirPlay button below and choose a speaker or TV. Then choose Use AirPlay. Without a receiver, sound plays on this Mac.";
+        AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:NSMakeRect(0, 0, 260, 42)];
+        picker.player = player;
+        picker.routePickerButtonBordered = YES;
+        picker.toolTip = @"Choose an AirPlay speaker or TV";
+        sheet.accessoryView = picker;
+        NSButton *accept = [sheet addButtonWithTitle:active ? @"Done" : @"Use AirPlay"];
+        NSButton *other = [sheet addButtonWithTitle:active ? @"Return to Mac" : @"Cancel"];
+        // Escape dismisses the sheet without moving audio to a local speaker.
+        if (active) accept.keyEquivalent = @"\033";
+        else other.keyEquivalent = @"\033";
+        [sheet beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+            if (response == NSAlertFirstButtonReturn) {
+                finish(context, 1);
+            } else if (active && response == NSAlertSecondButtonReturn) {
+                finish(context, 0);
+            } else {
+                if (!active) closePlayer();
+                finish(context, 2);
+            }
+        }];
+    });
+}

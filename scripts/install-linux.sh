@@ -81,7 +81,7 @@ mkdir -p "$(dirname "$ENTRY")"
 cat > "$ENTRY" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Apple Music Rust
+Name=Soundjam
 Comment=Lossless Apple Music player for Linux
 Exec="$BIN"
 Icon=apple-music-rust
@@ -89,4 +89,4 @@ Terminal=false
 Categories=AudioVideo;Audio;Player;
 DESKTOP
 
-echo "Done: open \"Apple Music Rust\" from your apps, or run $BIN"
+echo "Done: open \"Soundjam\" from your apps, or run $BIN"

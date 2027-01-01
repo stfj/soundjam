@@ -10,13 +10,19 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-APP="$WORK/Apple Music Rust.app"
+APP="$WORK/Soundjam.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$WORK/icon.iconset" "$ROOT/dist"
-install -m755 "$PROGRAM" "$APP/Contents/MacOS/apple-music-rust"
+install -m755 "$PROGRAM" "$APP/Contents/MacOS/Soundjam"
 
-for size in 16 32 128 256; do
-  sips -z $size $size "$ROOT/crates/am-ui/assets/app-icon.png" \
-    --out "$WORK/icon.iconset/icon_${size}x${size}.png" >/dev/null
+ICON="$ROOT/crates/am-ui/assets/soundjam.png"
+for size in 16 32 128 256 512; do
+  for scale in 1 2; do
+    pixels=$((size * scale))
+    suffix=""
+    if [[ $scale == 2 ]]; then suffix="@2x"; fi
+    sips -z "$pixels" "$pixels" "$ICON" \
+      --out "$WORK/icon.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+  done
 done
 iconutil -c icns "$WORK/icon.iconset" -o "$APP/Contents/Resources/icon.icns"
 
@@ -25,8 +31,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Apple Music Rust</string>
-  <key>CFBundleExecutable</key><string>apple-music-rust</string>
+  <key>CFBundleName</key><string>Soundjam</string>
+  <key>CFBundleDisplayName</key><string>Soundjam</string>
+  <key>CFBundleExecutable</key><string>Soundjam</string>
   <key>CFBundleIdentifier</key><string>dev.apple-music-rust.AppleMusicRust</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -40,5 +47,5 @@ PLIST
 
 # Signed without a certificate: Apple's processors refuse a program with no signature.
 codesign --force --deep --sign - "$APP"
-ditto -c -k --keepParent "$APP" "$ROOT/dist/apple-music-rust-$NAME.zip"
+ditto -c -k --keepParent "$APP" "$ROOT/dist/Soundjam-$NAME.zip"
 ls -l "$ROOT/dist"

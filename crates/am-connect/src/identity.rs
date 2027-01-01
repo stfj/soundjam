@@ -43,7 +43,7 @@ pub fn clean_name(name: &str) -> String {
         .collect();
     let name = name.trim();
     if name.is_empty() {
-        "Apple Music Rust".into()
+        "Soundjam".into()
     } else {
         name.into()
     }
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn names_from_the_network_are_one_short_line() {
         assert_eq!(clean_name(" My\nPC\u{202e}\u{7} "), "My PC");
-        assert_eq!(clean_name("\n"), "Apple Music Rust");
+        assert_eq!(clean_name("\n"), "Soundjam");
         assert_eq!(clean_name(&"x".repeat(500)).len(), NAME_LENGTH);
     }
 }

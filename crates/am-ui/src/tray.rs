@@ -32,7 +32,7 @@ mod native {
 pub(crate) use native::there;
 
 /// The name shown with the icon.
-const NAME: &str = "Apple Music Rust";
+const NAME: &str = "Soundjam";
 
 /// What the icon and its menu depend on.
 #[derive(Debug, Clone, Default, PartialEq)]

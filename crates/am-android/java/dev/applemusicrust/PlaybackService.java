@@ -80,7 +80,7 @@ public class PlaybackService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
 
-    private String currentTitle = "Apple Music Rust";
+    private String currentTitle = "Soundjam";
     private String currentArtist = "";
     private String currentAlbum = "";
     private String currentCoverUrl = "";
@@ -287,7 +287,7 @@ public class PlaybackService extends Service {
     public void updateMetadata(String title, String artist, String album, String coverUrl, long durationMs) {
         mainHandler.post(() -> {
             hasTrack = true;
-            currentTitle = (title != null && !title.isEmpty()) ? title : "Apple Music Rust";
+            currentTitle = (title != null && !title.isEmpty()) ? title : "Soundjam";
             currentArtist = artist != null ? artist : "";
             currentAlbum = album != null ? album : "";
             currentDurationMs = Math.max(0L, durationMs);
@@ -349,7 +349,7 @@ public class PlaybackService extends Service {
         mainHandler.post(() -> {
             hasTrack = false;
             currentPlaying = false;
-            currentTitle = "Apple Music Rust";
+            currentTitle = "Soundjam";
             currentArtist = "";
             currentAlbum = "";
             currentCoverUrl = "";

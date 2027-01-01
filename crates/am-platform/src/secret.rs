@@ -3,7 +3,8 @@
 //! - Windows: DPAPI (`CryptProtectData` / `CryptUnprotectData`), with zeroized plaintext buffers.
 //! - Linux & macOS: AES-256-CBC + HMAC-SHA256 using a random 32-byte key stored in the OS
 //!   keyring (Secret Service on Linux, Keychain on macOS), including debug builds.
-//! A missing or locked keyring fails the save. Never substitute plaintext.
+//!
+//! Saving fails if the keyring is missing or locked. Never substitute plaintext.
 
 use std::io;
 

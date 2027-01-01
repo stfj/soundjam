@@ -487,6 +487,7 @@ version = "0.2.10"
 dependencies = [
  "alsa",
  "am-core",
+ "cc",
  "cpal",
  "libc",
  "tempfile",

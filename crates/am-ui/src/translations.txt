@@ -8521,18 +8521,18 @@ pt Para cadastros antigos que não permitem voltar automaticamente ao player.
 ko 플레이어로 자동으로 돌아올 수 없는 이전 등록에 사용합니다.
 tr Oynatıcıya otomatik dönemeyen eski kayıtlar için.
 
-Approval received. Return to Apple Music Rust to check your connection.
-it Autorizzazione ricevuta. Torna ad Apple Music Rust per verificare la connessione.
-zh-Hans 已收到授权。请返回 Apple Music Rust 查看连接状态。
-zh-Hant 已收到授權。請返回 Apple Music Rust 查看連線狀態。
-ja 承認を受け取りました。Apple Music Rustに戻って接続を確認してください。
-es Autorización recibida. Vuelve a Apple Music Rust para comprobar la conexión.
-fr Autorisation reçue. Revenez à Apple Music Rust pour vérifier la connexion.
-de Bestätigung erhalten. Kehre zu Apple Music Rust zurück, um die Verbindung zu prüfen.
-ru Разрешение получено. Вернитесь в Apple Music Rust и проверьте подключение.
-pt Autorização recebida. Volte ao Apple Music Rust para conferir a conexão.
-ko 승인을 받았습니다. Apple Music Rust로 돌아가 연결 상태를 확인하세요.
-tr Onay alındı. Bağlantınızı kontrol etmek için Apple Music Rust'a dönün.
+Approval received. Return to Soundjam to check your connection.
+it Autorizzazione ricevuta. Torna ad Soundjam per verificare la connessione.
+zh-Hans 已收到授权。请返回 Soundjam 查看连接状态。
+zh-Hant 已收到授權。請返回 Soundjam 查看連線狀態。
+ja 承認を受け取りました。Soundjamに戻って接続を確認してください。
+es Autorización recibida. Vuelve a Soundjam para comprobar la conexión.
+fr Autorisation reçue. Revenez à Soundjam pour vérifier la connexion.
+de Bestätigung erhalten. Kehre zu Soundjam zurück, um die Verbindung zu prüfen.
+ru Разрешение получено. Вернитесь в Soundjam и проверьте подключение.
+pt Autorização recebida. Volte ao Soundjam para conferir a conexão.
+ko 승인을 받았습니다. Soundjam로 돌아가 연결 상태를 확인하세요.
+tr Onay alındı. Bağlantınızı kontrol etmek için Soundjam'a dönün.
 
 Approval timed out. Connect again to open a new request.
 it Tempo scaduto. Riconnettiti per inviare una nuova richiesta.
@@ -10278,18 +10278,18 @@ pt Alterar
 ko 변경
 tr Değiştir
 
-Choose “Apple Music Rust” on the Windows page that opens: links from other programs will come here instead of the original app.
-it Scegli “Apple Music Rust” nella pagina di Windows che si apre: i link degli altri programmi arriveranno qui e non all’app originale.
-zh-Hans 在打开的 Windows 页面中选择“Apple Music Rust”：其他程序的链接将在这里打开，而不是原版应用。
-zh-Hant 在開啟的 Windows 頁面中選擇「Apple Music Rust」：其他程式的連結將在這裡打開，而非原版 App。
-ja 開いたWindowsのページで「Apple Music Rust」を選ぶと、ほかのプログラムのリンクが元のアプリではなくここで開きます。
-es Elige “Apple Music Rust” en la página de Windows que se abre: los enlaces de otros programas llegarán aquí y no a la app original.
-fr Choisissez « Apple Music Rust » dans la page Windows qui s’ouvre : les liens des autres programmes arriveront ici et non dans l’app d’origine.
-de Wähle auf der Windows-Seite „Apple Music Rust“: Links aus anderen Programmen öffnen sich dann hier statt in der Original-App.
-ru Выберите «Apple Music Rust» на открывшейся странице Windows: ссылки из других программ будут открываться здесь, а не в оригинальном приложении.
-pt Escolha “Apple Music Rust” na página do Windows que se abre: os links de outros programas virão para cá, e não para o app original.
-ko 열리는 Windows 페이지에서 ‘Apple Music Rust’를 선택하면 다른 프로그램의 링크가 원래 앱 대신 여기에서 열립니다.
-tr Açılan Windows sayfasında “Apple Music Rust”ı seçin; diğer programlardan gelen bağlantılar özgün uygulama yerine burada açılır.
+Choose “Soundjam” on the Windows page that opens: links from other programs will come here instead of the original app.
+it Scegli “Soundjam” nella pagina di Windows che si apre: i link degli altri programmi arriveranno qui e non all’app originale.
+zh-Hans 在打开的 Windows 页面中选择“Soundjam”：其他程序的链接将在这里打开，而不是原版应用。
+zh-Hant 在開啟的 Windows 頁面中選擇「Soundjam」：其他程式的連結將在這裡打開，而非原版 App。
+ja 開いたWindowsのページで「Soundjam」を選ぶと、ほかのプログラムのリンクが元のアプリではなくここで開きます。
+es Elige “Soundjam” en la página de Windows que se abre: los enlaces de otros programas llegarán aquí y no a la app original.
+fr Choisissez « Soundjam » dans la page Windows qui s’ouvre : les liens des autres programmes arriveront ici et non dans l’app d’origine.
+de Wähle auf der Windows-Seite „Soundjam“: Links aus anderen Programmen öffnen sich dann hier statt in der Original-App.
+ru Выберите «Soundjam» на открывшейся странице Windows: ссылки из других программ будут открываться здесь, а не в оригинальном приложении.
+pt Escolha “Soundjam” na página do Windows que se abre: os links de outros programas virão para cá, e não para o app original.
+ko 열리는 Windows 페이지에서 ‘Soundjam’를 선택하면 다른 프로그램의 링크가 원래 앱 대신 여기에서 열립니다.
+tr Açılan Windows sayfasında “Soundjam”ı seçin; diğer programlardan gelen bağlantılar özgün uygulama yerine burada açılır.
 
 Choose
 it Scegli
@@ -14597,18 +14597,18 @@ pt Parar de controlar
 ko 제어 중단
 tr Denetlemeyi Durdur
 
-No other devices. Turn this on in Apple Music Rust on another device of the same network.
-it Nessun altro dispositivo. Attiva questa funzione in Apple Music Rust su un altro dispositivo della stessa rete.
-zh-Hans 没有其他设备。请在同一网络的另一台设备上的 Apple Music Rust 中打开此功能。
-zh-Hant 沒有其他裝置。請在同一網絡的另一部裝置上的 Apple Music Rust 中開啟此功能。
-ja ほかのデバイスはありません。同じネットワークの別のデバイスのApple Music Rustでこの機能をオンにしてください。
-es No hay otros dispositivos. Activa esta función en Apple Music Rust en otro dispositivo de la misma red.
-fr Aucun autre appareil. Activez cette fonction dans Apple Music Rust sur un autre appareil du même réseau.
-de Keine anderen Geräte. Aktiviere diese Funktion in Apple Music Rust auf einem anderen Gerät im selben Netzwerk.
-ru Других устройств нет. Включите эту функцию в Apple Music Rust на другом устройстве в той же сети.
-pt Nenhum outro dispositivo. Ative esta função no Apple Music Rust em outro dispositivo da mesma rede.
-ko 다른 기기가 없습니다. 같은 네트워크에 있는 다른 기기의 Apple Music Rust에서 이 기능을 켜십시오.
-tr Başka aygıt yok. Bu özelliği aynı ağdaki başka bir aygıtta Apple Music Rust içinde açın.
+No other devices. Turn this on in Soundjam on another device of the same network.
+it Nessun altro dispositivo. Attiva questa funzione in Soundjam su un altro dispositivo della stessa rete.
+zh-Hans 没有其他设备。请在同一网络的另一台设备上的 Soundjam 中打开此功能。
+zh-Hant 沒有其他裝置。請在同一網絡的另一部裝置上的 Soundjam 中開啟此功能。
+ja ほかのデバイスはありません。同じネットワークの別のデバイスのSoundjamでこの機能をオンにしてください。
+es No hay otros dispositivos. Activa esta función en Soundjam en otro dispositivo de la misma red.
+fr Aucun autre appareil. Activez cette fonction dans Soundjam sur un autre appareil du même réseau.
+de Keine anderen Geräte. Aktiviere diese Funktion in Soundjam auf einem anderen Gerät im selben Netzwerk.
+ru Других устройств нет. Включите эту функцию в Soundjam на другом устройстве в той же сети.
+pt Nenhum outro dispositivo. Ative esta função no Soundjam em outro dispositivo da mesma rede.
+ko 다른 기기가 없습니다. 같은 네트워크에 있는 다른 기기의 Soundjam에서 이 기능을 켜십시오.
+tr Başka aygıt yok. Bu özelliği aynı ağdaki başka bir aygıtta Soundjam içinde açın.
 
 Pair a Device
 it Abbina un dispositivo

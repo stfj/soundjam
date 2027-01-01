@@ -89,12 +89,10 @@ async fn receive(listener: TcpListener, path: &str) -> Result<String, Error> {
         let (status, text) = if grant.is_some() {
             (
                 "200 OK",
-                crate::lang::tr(
-                    "Approval received. Return to Apple Music Rust to check your connection.",
-                ),
+                crate::lang::tr("Approval received. Return to Soundjam to check your connection."),
             )
         } else {
-            ("404 Not Found", "Apple Music Rust")
+            ("404 Not Found", "Soundjam")
         };
         let response=format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n{text}",text.len());
         let _ = timeout(

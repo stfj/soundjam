@@ -834,6 +834,9 @@ impl App {
 
     /// Where the sound comes out.
     pub(crate) fn output_label(&self) -> String {
+        if self.using_airplay() {
+            return "AirPlay".into();
+        }
         self.path
             .sink
             .clone()

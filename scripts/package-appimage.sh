@@ -50,7 +50,7 @@ mkdir -p "$APPDIR/usr/share/applications"
 cat > "$APPDIR/usr/share/applications/apple-music-rust.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Apple Music Rust
+Name=Soundjam
 Comment=Lossless Apple Music player
 Exec=apple-music-rust
 Icon=apple-music-rust

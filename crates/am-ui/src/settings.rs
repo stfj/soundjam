@@ -174,14 +174,62 @@ impl App {
         )
     }
 
+    pub(crate) fn using_airplay(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.airplay
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn leave_airplay(&mut self) {
+        if self.airplay {
+            self.forget_transition();
+            self.airplay = false;
+            am_output::airplay::close();
+        }
+    }
+
+    /// Keep the hardware preference intact. A new session always starts on
+    /// the saved local output, including its original exclusive-mode setting.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_airplay(&mut self, active: bool) {
+        if self.airplay == active {
+            return;
+        }
+        let device = if active {
+            self.forget_transition();
+            self.airplay = true;
+            Some(am_output::airplay::KEY.to_owned())
+        } else {
+            self.leave_airplay();
+            self.services.config.lock().audio.device.clone()
+        };
+        self.preloader
+            .invalidate_mismatched(&self.preload_context());
+        self.services.engine.reconfigure(self.open_mode(), device);
+    }
+
     /// Whether the device is used by this program alone, to receive the samples of the
     /// songs as they are.
     pub(crate) fn is_direct(&self) -> bool {
-        self.services.config.lock().audio.output_mode.is_exclusive()
+        self.open_mode() == am_output::OpenMode::Exclusive
     }
 
     pub(crate) fn open_mode(&self) -> am_output::OpenMode {
-        if self.is_direct() {
+        if self.using_airplay() {
+            am_output::OpenMode::Shared
+        } else {
+            self.hardware_mode()
+        }
+    }
+
+    pub(crate) fn hardware_mode(&self) -> am_output::OpenMode {
+        if self.services.config.lock().audio.output_mode.is_exclusive() {
             am_output::OpenMode::Exclusive
         } else {
             am_output::OpenMode::Shared
@@ -189,6 +237,8 @@ impl App {
     }
 
     fn toggle_bit_perfect(&mut self) -> Task<Message> {
+        #[cfg(target_os = "macos")]
+        self.leave_airplay();
         let direct = !self.is_direct();
         self.forget_transition();
         let device = {
@@ -233,7 +283,7 @@ impl App {
         name: Option<String>,
         result: Result<Vec<am_output::DeviceInfo>, String>,
     ) -> Task<Message> {
-        if mode != self.open_mode() {
+        if self.using_airplay() || mode != self.open_mode() {
             // Changed again in the meantime.
             return Task::none();
         }
@@ -535,6 +585,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn airplay_preserves_hardware_and_restores_bit_perfect() {
+        let (mut app, _) = App::new(crate::glass::preview_tests::services().await);
+        {
+            let mut config = app.services.config.lock();
+            config.audio.device = Some("local-dac".into());
+            config.audio.output_mode = am_config::OutputMode::Exclusive;
+        }
+        let before = app.preload_context();
+        assert!(app.is_direct());
+        drop(app.update(Message::AirPlayChoice(Ok(true))));
+        assert!(app.using_airplay());
+        assert!(!app.is_direct());
+        assert_eq!(app.output_label(), "AirPlay");
+        assert_eq!(
+            app.preload_context(),
+            am_applemusic::PreloadContext::new(
+                before.format(),
+                false,
+                Some(am_output::airplay::KEY.into()),
+            )
+        );
+        assert_eq!(
+            app.services.config.lock().audio.device.as_deref(),
+            Some("local-dac")
+        );
+        drop(app.update(Message::AirPlayChoice(Ok(false))));
+        assert!(!app.using_airplay());
+        assert!(app.is_direct());
+        assert_eq!(app.preload_context(), before);
+        drop(app.update(Message::AirPlayChoice(Ok(true))));
+        drop(app.update(Message::SelectDevice(None)));
+        assert!(!app.using_airplay());
+        assert!(app.is_direct());
+        assert!(app.services.config.lock().audio.device.is_none());
+        app.services.engine.shutdown();
+    }
 
     #[tokio::test]
     async fn listening_resolves_the_same_song_in_every_period() {

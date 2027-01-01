@@ -29,7 +29,7 @@ impl Held {
 
     #[zbus(property)]
     fn application_name(&self) -> &str {
-        "Apple Music Rust"
+        "Soundjam"
     }
 
     #[zbus(property)]

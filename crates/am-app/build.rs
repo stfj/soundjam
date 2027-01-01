@@ -6,8 +6,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("app-icon.ico")
-            .set("ProductName", "Apple Music Rust")
-            .set("FileDescription", "Apple Music Rust")
+            .set("ProductName", "Soundjam")
+            .set("FileDescription", "Soundjam")
             .compile()
             .expect("program icon");
     }

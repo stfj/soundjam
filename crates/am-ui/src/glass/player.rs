@@ -59,6 +59,28 @@ fn on_air(ui: &mut Ui, area: Rect) {
 }
 
 impl GlassApp {
+    #[cfg(target_os = "macos")]
+    pub(super) fn choose_airplay(&self, app: &App) {
+        let sender = self.input.clone();
+        am_output::airplay::choose(app.using_airplay(), move |result| {
+            let _ = sender.send(Message::AirPlayChoice(result));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn airplay_button(&self, ui: &mut Ui, app: &App) {
+        let (area, base, clicked) = bare_button(ui, "AirPlay", !app.is_remote_controlling());
+        let color = if app.using_airplay() {
+            crate::song_tone::accent(colors::SYSTEM_BLUE)
+        } else {
+            base
+        };
+        icons::AIRPLAY.draw(ui, area.center(), color);
+        if clicked {
+            self.choose_airplay(app);
+        }
+    }
+
     pub(super) fn draw_player(&mut self, ctx: &mut Context, app: &App, metrics: Metrics) {
         let area = rect(
             metrics.player_x,
@@ -84,7 +106,7 @@ impl GlassApp {
                 let inner = ui.available();
                 // The 54-point compact bar has no third line for the timeline,
                 // even at its maximum width.
-                if !metrics.compact && inner.width() >= 600.0 {
+                if !metrics.compact && inner.width() >= controls::WIDE_MIN {
                     if theme::golden() {
                         self.player_golden(ui, app, area);
                     } else {
@@ -165,6 +187,8 @@ impl GlassApp {
                     self.volume_button(ui, app);
                 }
             }
+            #[cfg(target_os = "macos")]
+            self.airplay_button(ui, app);
             if show.effects {
                 self.effects_button(ui, app, "bar");
             }
@@ -241,7 +265,13 @@ impl GlassApp {
         self.player_art(ui, app, art, turn);
         let phone = inner.width() < 430.0;
         let chosen = super::connect::buttons(app);
-        let (show, mut controls) = controls::narrow(chosen, inner.width());
+        let airplay = if cfg!(target_os = "macos") && inner.width() >= 336.0 {
+            CONTROL + 4.0
+        } else {
+            0.0
+        };
+        let (show, mut controls) = controls::narrow(chosen, inner.width() - airplay);
+        controls += airplay;
         if !phone && super::mini_player::OFFERED {
             controls += CONTROL + 4.0;
         }
@@ -272,6 +302,10 @@ impl GlassApp {
             }
             if show.volume {
                 self.volume_button(ui, app);
+            }
+            #[cfg(target_os = "macos")]
+            if airplay > 0.0 {
+                self.airplay_button(ui, app);
             }
             if show.effects {
                 self.effects_button(ui, app, "bar");
@@ -342,7 +376,7 @@ impl GlassApp {
         let title = app
             .now
             .as_ref()
-            .map_or("Apple Music", |track| track.title.as_str());
+            .map_or("Soundjam", |track| track.title.as_str());
         let style = TextStyle::new(size).weight(Weight::Semibold);
         let color = crate::song_tone::text(ui.surface.text_color());
         let segments = [marquee::Segment::plain(title)];

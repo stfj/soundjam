@@ -2315,7 +2315,7 @@ pub fn run(services: Arc<Services>, link: Option<String>) -> Result<(), String> 
     let chosen = shared_app.lock().config().ui.window_buttons;
     let window_buttons = shell::window_style(chosen);
     let options = Options {
-        title: "Apple Music".into(),
+        title: "Soundjam".into(),
         size: window_size,
         decorations: !cfg!(any(target_os = "windows", target_os = "linux"))
             || window_buttons == am_config::WindowButtons::System,
@@ -2513,7 +2513,7 @@ pub fn run_android_ui(session: &AndroidSession, link: Option<String>) -> Result<
     let chosen = session.app.lock().config().ui.window_buttons;
     let window_buttons = shell::window_style(chosen);
     let options = Options {
-        title: "Apple Music".into(),
+        title: "Soundjam".into(),
         size: (1440.0, 900.0),
         decorations: true,
         content_under_title_bar: false,

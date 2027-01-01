@@ -1933,7 +1933,7 @@ impl GlassApp {
                             .width(btn_w),
                     );
                     let at = vec2(button.rect.min.x + 18.0, button.rect.center().y);
-                    draw_app_logo(ui, at, 16.0, alpha);
+                    super::logo::icon(ui, at, 16.0, alpha);
                     if button.clicked() {
                         *open_full_settings = true;
                     }
@@ -2011,7 +2011,7 @@ impl GlassApp {
             tr("Settings"),
             self.mini_player.show_settings,
             app.dark,
-            |ui, c, color| draw_app_logo(ui, c, 19.0, color.a),
+            |ui, c, color| super::logo::icon(ui, c, 19.0, color.a),
         ) {
             self.mini_player.show_settings = !self.mini_player.show_settings;
             if self.mini_player.show_settings {
@@ -2284,29 +2284,6 @@ fn mini_transport_btn(
     draw(ui, drawn.center(), color);
     ui.focus_ring(id, area, Corner::Capsule);
     enabled && resp.clicked
-}
-
-/// The icon of the app, `size` points wide, centered on `center`.
-fn draw_app_logo(ui: &mut Ui, center: Vec2, size: f32, alpha: f32) {
-    let key = Id::new("mini-app-logo");
-    let image = match ui.ctx.try_get::<Option<ImageId>>(key) {
-        Some(image) => image,
-        None => {
-            let image = crate::app_icon::load()
-                .map(|icon| ui.ctx.add_image(icon.width, icon.height, icon.rgba));
-            ui.ctx.set(key, image);
-            image
-        }
-    };
-    if let Some(image) = image {
-        ui.painter().image(
-            Rect::from_center_size(center, vec2(size, size)),
-            Corner::Radius(size * 0.22),
-            image,
-            rect(0.0, 0.0, 1.0, 1.0),
-            Color::white(alpha),
-        );
-    }
 }
 
 /// Picture-in-picture style rectangle glyph for the Mini Player button.

@@ -15,7 +15,7 @@
          Android 14 for the same reason: from 15 on a newer one draws behind the
          bars of the system. -->
     <application
-        android:label="Apple Music Rust"
+        android:label="Soundjam"
         android:banner="@drawable/banner"
         android:icon="@drawable/icon"
         android:allowBackup="false"

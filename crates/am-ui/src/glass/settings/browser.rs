@@ -168,7 +168,14 @@ fn find(query: &str) -> Vec<Hit> {
                 "Sleep Timer",
                 "Blocked from Stations",
             ],
-            Quality => &["Song Format", "Audio Output", "Bit-perfect", "Volume Step"],
+            Quality => &[
+                "Song Format",
+                "Audio Output",
+                #[cfg(target_os = "macos")]
+                "AirPlay",
+                "Bit-perfect",
+                "Volume Step",
+            ],
             Effects => &[
                 "Even volume",
                 "Equalizer by Genre",

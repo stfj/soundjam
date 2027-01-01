@@ -48,7 +48,7 @@ impl DevicePlatform {
             Self::MacOs => "macOS",
             Self::Android => "Android",
             Self::TvOs => "Apple TV",
-            Self::Unknown => "Apple Music Rust",
+            Self::Unknown => "Soundjam",
         }
     }
 }

@@ -133,7 +133,7 @@ pub fn library_reply(
         })?;
         let message = ["message", "explanation"]
             .iter()
-            .filter_map(|key| dialog.get(*key).and_then(Value::as_string))
+            .filter_map(|key| dialog.get(key).and_then(Value::as_string))
             .collect::<Vec<_>>()
             .join("\n");
         return Err(CloudSyncError::AuthorizationRequired(Box::new(

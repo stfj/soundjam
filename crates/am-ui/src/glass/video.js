@@ -256,7 +256,7 @@
       (document.head || document.documentElement).appendChild(script);
     });
     await window.MusicKit.configure({
-      developerToken: keys.token, app: { name: "Apple Music", build: "1" }, storefrontId: keys.storefront,
+      developerToken: keys.token, app: { name: "Soundjam", build: "1" }, storefrontId: keys.storefront,
     });
     const listener = (document.cookie.match(/(?:^|; )media-user-token=([^;]+)/) || [])[1];
     if (listener) window.MusicKit.getInstance().musicUserToken = decodeURIComponent(listener);

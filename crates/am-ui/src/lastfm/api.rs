@@ -197,13 +197,7 @@ impl Request {
         endpoint: &str,
     ) -> Result<Reply, Error> {
         let client = Client::builder()
-            .user_agent(concat!(
-                "apple-music-rust/",
-                env!("CARGO_PKG_VERSION"),
-                " (+",
-                env!("CARGO_PKG_REPOSITORY"),
-                ")"
-            ))
+            .user_agent(concat!("Soundjam/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()
