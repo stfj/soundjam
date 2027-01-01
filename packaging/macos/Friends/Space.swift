@@ -15,6 +15,7 @@ struct Request: Decodable {
 struct Author: Codable {
   let did: String
   var handle: String?
+  var external: Bool?
 }
 
 struct Row: Codable {
@@ -34,6 +35,7 @@ struct Reply: Encodable {
   var account: Author?
   var owner: String?
   var members: [Author]?
+  var alreadyMember: Bool?
   var writers: [Writer]?
 }
 

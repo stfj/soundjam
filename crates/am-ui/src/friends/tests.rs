@@ -4,6 +4,7 @@ fn person(s: &str) -> Author {
     Author {
         did: s.into(),
         handle: Some(format!("{s}.bsky.social")),
+        external: false,
     }
 }
 fn key(n: usize) -> String {
@@ -81,6 +82,85 @@ fn group(dir: &Path) -> Friends {
     f.status = "Synced just now".into();
     f.next = Some(Instant::now() + Duration::from_secs(900));
     f
+}
+
+#[test]
+fn add_friend_confirms_membership_and_preserves_the_result_across_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = group(dir.path());
+    f.page(Page::Settings);
+    let mut res: Response = serde_json::from_value(json!({
+        "account": {"did": "alex"}, "owner": "alex",
+        "members": [{"did": "alex"}, {"did": "dee", "handle": "dee.example.org", "external": true}]
+    }))
+    .unwrap();
+    f.handle = "  @Dee.Example.ORG  ".into();
+    drop(f.request(Op::Add));
+    f.done(Op::Add, Ok(res.clone()), true);
+    assert!(f.handle.is_empty());
+    assert_eq!(f.members.len(), 2);
+    assert!(f.members[1].external);
+    assert_eq!(f.name("dee"), "@dee.example.org");
+    drop(f.poll().unwrap());
+    f.done(Op::Sync, Ok(res.clone()), true);
+    assert_eq!(
+        f.add_result,
+        Some(Ok("Added @dee.example.org to the group.".into()))
+    );
+    res.already_member = true;
+    f.handle = "dee.example.org".into();
+    drop(f.request(Op::Add));
+    f.done(Op::Add, Ok(res), true);
+    assert_eq!(
+        f.add_result,
+        Some(Ok("@dee.example.org is already in the group.".into()))
+    );
+}
+
+#[test]
+fn add_friend_keeps_the_input_and_distinguishes_failures_from_unconfirmed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = group(dir.path());
+    f.page(Page::Settings);
+    let original = f.members.clone();
+    let sync = Response {
+        account: f.account().cloned(),
+        owner: f.owner().map(String::from),
+        members: Some(original.clone()),
+        ..Default::default()
+    };
+    f.handle = "@dee.example.org".into();
+    for (result, detail) in [
+        (Err("handleNotFound".into()), "find that handle"),
+        (Err("identity".into()), "verify"),
+        (Err("offline".into()), "connection"),
+        (Err("access".into()), "group host"),
+        (Err("timeout".into()), "timed out"),
+        (Ok(sync.clone()), "confirm"),
+    ] {
+        drop(f.request(Op::Add));
+        assert!(f.add_result.is_none());
+        f.done(Op::Add, result, true);
+        drop(f.request(Op::Sync));
+        f.done(Op::Sync, Ok(sync.clone()), true);
+        let message = f.add_result.as_ref().unwrap().as_ref().unwrap_err();
+        assert!(message.contains(detail) && message.contains("@dee.example.org"));
+        assert_eq!(f.handle, "@dee.example.org");
+        assert_eq!(f.members, original);
+    }
+    let mut updated = sync;
+    updated.members.as_mut().unwrap().push(Author {
+        did: "dee".into(),
+        handle: Some("dee.example.org".into()),
+        external: true,
+    });
+    drop(f.request(Op::Sync));
+    f.done(Op::Sync, Ok(updated), true);
+    assert_eq!(
+        f.add_result,
+        Some(Ok("@dee.example.org is in the group.".into()))
+    );
+    assert!(f.handle.is_empty());
 }
 
 #[test]
@@ -234,6 +314,28 @@ pub(crate) fn sample(dir: &Path, name: &str) -> Friends {
         "start" => f = Friends::default(),
         "thread" => f.page(Page::Thread(sent("bea", 1))),
         "settings" => f.page(Page::Settings),
+        "added" | "add-error" => {
+            f.page(Page::Settings);
+            f.handle = "@dee.example.org".into();
+            drop(f.request(Op::Add));
+            if name == "added" {
+                let mut members = f.members.clone();
+                members.push(Author {
+                    did: "dee".into(),
+                    handle: Some("dee.example.org".into()),
+                    external: true,
+                });
+                let res = Response {
+                    account: f.account().cloned(),
+                    owner: f.owner().map(String::from),
+                    members: Some(members),
+                    ..Default::default()
+                };
+                f.done(Op::Add, Ok(res), true);
+            } else {
+                f.done(Op::Add, Err("handleNotFound".into()), true);
+            }
+        }
         "compose" => {
             f.draft = Some(Music::song(&track(2)));
             f.page(Page::Compose);

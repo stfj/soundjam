@@ -17,6 +17,8 @@ pub struct Response {
     pub account: Option<Author>,
     pub owner: Option<String>,
     pub members: Option<Vec<Author>>,
+    #[serde(rename = "alreadyMember")]
+    pub already_member: bool,
     pub writers: Option<Vec<Writer>>,
 }
 
@@ -27,13 +29,37 @@ pub fn explain(code: &str) -> &'static str {
         "offline" => "Couldn’t reach Bluesky. Check your connection and try again.",
         "rate" => "Bluesky is busy. Please try again in a few minutes.",
         "access" => "Check the host’s handle and ask them to add your Bluesky account.",
-        "identity" => "Enter a verified Bluesky handle, including the domain.",
+        "invalidHandle" => "Enter the full Bluesky handle, like @name.bsky.social or @name.com.",
+        "handleNotFound" => "Bluesky couldn’t find that handle. Check the spelling and domain.",
+        "identity" => {
+            "Bluesky couldn’t verify that handle against the account. Ask for their current handle."
+        }
+        "unsupportedHost" => "Soundjam can only join groups hosted on Bluesky’s servers.",
+        "unavailable" => {
+            "The server couldn’t complete the request. Check that it supports Bluesky Spaces."
+        }
         "privacy" => "This space could not be verified as members-only. Sharing is disabled.",
         "oversized" => "The group or post exceeds Soundjam’s size limit.",
         "helper" => "Friends requires the packaged Soundjam app on macOS 14 or later.",
         "timeout" => "The request timed out. Sync again to check for changes.",
         "cancelled" => "Sign-in cancelled.",
         _ => "Bluesky couldn’t complete this request. Check your account’s Spaces access.",
+    }
+}
+
+pub fn add_error(handle: &str, code: &str) -> String {
+    match code {
+        "invalidHandle" => format!("No one was added. {}", explain(code)),
+        "timeout" => format!(
+            "The request timed out. Try Add Friend again to check whether @{handle} was added."
+        ),
+        "unconfirmed" => format!(
+            "Couldn’t confirm whether @{handle} was added. Try Add Friend again to check the member list."
+        ),
+        "access" => format!(
+            "Bluesky denied the request to add @{handle}. Check that you’re signed in as the group host."
+        ),
+        _ => format!("Couldn’t add @{handle}. {}", explain(code)),
     }
 }
 

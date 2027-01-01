@@ -33,7 +33,7 @@ public enum Atproto {
 
 enum Failure: String, Error {
   case invalid, unavailable, access, login, keychain, identity, privacy, oversized, offline, rate,
-    cancelled
+    cancelled, invalidHandle, handleNotFound, unsupportedHost, unconfirmed
 }
 
 // Credentials are sent only to Bluesky's hosted services. A member's

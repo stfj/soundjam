@@ -26,6 +26,8 @@ pub const MAX_NOTE: usize = 2000;
 pub struct Author {
     pub did: String,
     pub handle: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub external: bool,
 }
 impl Author {
     pub fn label(&self) -> String {
@@ -245,7 +247,8 @@ impl Op {
             Self::Logout => "Signing out…",
             Self::Create => "Creating private space…",
             Self::Join => "Checking membership…",
-            Self::Add | Self::Remove => "Updating members…",
+            Self::Add => "Adding friend…",
+            Self::Remove => "Removing friend…",
             Self::Sync => "Checking for new music…",
             Self::Post => "Sending…",
         }
@@ -263,6 +266,8 @@ pub struct Friends {
     pub filter: Filter,
     pub members: Vec<Author>,
     pub handle: String,
+    /// Kept separate from background sync messages while the form is open.
+    pub add_result: Option<Result<String, String>>,
     pub status: String,
     pub error: String,
     pub draft: Option<Music>,
@@ -435,6 +440,7 @@ impl Friends {
             self.parent = None;
             self.reply.clear();
             self.error.clear();
+            self.add_result = None;
             self.remove = None;
             self.limit = 30;
         }
@@ -490,6 +496,7 @@ impl Friends {
         }
         if op != Op::Sync {
             self.error.clear();
+            self.add_result = None;
         }
         let mut req =
             json!({"account":self.me(),"owner":self.owner(),"subject":self.handle.trim()});
@@ -594,18 +601,54 @@ impl Friends {
             }
         }
     }
+    fn entered_handle(&self) -> String {
+        let name = self.handle.trim();
+        name.strip_prefix('@').unwrap_or(name).to_ascii_lowercase()
+    }
+    fn confirm_add(&mut self, result: Result<Response, String>) -> Result<Response, String> {
+        let name = self.entered_handle();
+        let result = result.and_then(|res| {
+            let listed = res
+                .members
+                .iter()
+                .flatten()
+                .any(|m| m.handle.as_deref() == Some(&name));
+            if !listed
+                || res.account.as_ref().is_none_or(|a| a.did != self.me())
+                || res.owner.as_deref() != self.owner()
+            {
+                return Err("unconfirmed".into());
+            }
+            Ok(res)
+        });
+        self.add_result = match &result {
+            Ok(res) if res.already_member => Some(Ok(format!("@{name} is already in the group."))),
+            Ok(_) => Some(Ok(format!("Added @{name} to the group."))),
+            Err(code) if code == "login" => None,
+            Err(code) => Some(Err(bridge::add_error(&name, code))),
+        };
+        result
+    }
     fn done(&mut self, op: Op, result: Result<Response, String>, visible: bool) {
         if self.busy != Some(op) {
             return;
         }
         self.busy = None;
         self.cancel = None;
+        let result = if op == Op::Add {
+            self.confirm_add(result)
+        } else {
+            result
+        };
         let res = match result {
             Ok(res) => res,
             Err(code) => {
-                self.next = Some(
-                    Instant::now() + Duration::from_secs(if code == "rate" { 300 } else { 90 }),
-                );
+                let delay = match code.as_str() {
+                    "rate" => 300,
+                    "unconfirmed" | "timeout" if op == Op::Add => 5,
+                    _ => 90,
+                };
+                self.next = Some(Instant::now() + Duration::from_secs(delay));
                 if code == "login"
                     || (matches!(op, Op::Sync | Op::Post)
                         && matches!(code.as_str(), "access" | "privacy"))
@@ -617,7 +660,9 @@ impl Friends {
                     self.page(Page::Settings);
                     self.save();
                 }
-                self.error = bridge::explain(&code).into();
+                if op != Op::Add || code == "login" {
+                    self.error = bridge::explain(&code).into();
+                }
                 return;
             }
         };
@@ -659,6 +704,15 @@ impl Friends {
             self.save();
         }
         if let Some(members) = res.members {
+            // A write can succeed even if the reply was lost. A later
+            // roster can settle the question without another write.
+            if op == Op::Sync && self.add_result.as_ref().is_some_and(Result::is_err) {
+                let name = self.entered_handle();
+                if members.iter().any(|m| m.handle.as_deref() == Some(&name)) {
+                    self.add_result = Some(Ok(format!("@{name} is in the group.")));
+                    self.handle.clear();
+                }
+            }
             self.members = members;
         }
         match op {
@@ -745,7 +799,12 @@ impl App {
                 f.limit = 30;
             }
             Action::More => f.limit += 30,
-            Action::Handle(h) => f.handle = h.chars().take(254).collect(),
+            Action::Handle(h) => {
+                if !matches!(f.busy, Some(Op::Add | Op::Join)) {
+                    f.add_result = None;
+                    f.handle = h.chars().take(254).collect();
+                }
+            }
             Action::Confirm(who) => f.remove = who,
             Action::Note(s) => {
                 f.pending = None;

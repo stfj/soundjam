@@ -276,6 +276,20 @@ impl GlassApp {
                 if primary(ui, "Add Friend", idle && !f.handle.trim().is_empty()) {
                     self.friends_action(A::Request(Op::Add));
                 }
+                if let Some(result) = &f.add_result {
+                    let ink = ui.surface.text_color();
+                    let (line, color) = match result {
+                        Ok(line) => (line, ink),
+                        Err(line) => (line, crate::theme::colors::DANGER.lerp(ink, 0.3)),
+                    };
+                    ui.styled_text(
+                        line,
+                        TextStyle::new(14.)
+                            .weight(Weight::Medium)
+                            .wrap(ui.available_width()),
+                        color,
+                    );
+                }
             }
             ui.space(10.);
             heading(ui, &format!("Members  ·  {}", f.members.len()));
@@ -285,6 +299,12 @@ impl GlassApp {
                 ui.scope_id(member, |ui| {
                     let role = if host { "  ·  Host" } else { "" };
                     body(ui, &format!("{}{role}", m.label()));
+                    if m.external {
+                        muted(
+                            ui,
+                            "Soundjam can’t sign in to this member’s server or sync their posts.",
+                        );
+                    }
                     if !owner || host {
                         return;
                     }
@@ -318,7 +338,9 @@ impl GlassApp {
 
     fn handle_field(&mut self, ui: &mut Ui, f: &Friends, title: &str) {
         let mut s = f.handle.clone();
-        let field = form::field(ui, title, &mut s, "name.bsky.social");
+        let field = ui.add_enabled(!matches!(f.busy, Some(Op::Add | Op::Join)), |ui| {
+            form::field(ui, title, &mut s, "name.bsky.social or name.com")
+        });
         self.text_editing |= field.focused;
         if field.changed() {
             self.friends_action(A::Handle(s));
@@ -1160,7 +1182,15 @@ async fn friends_preview() {
         host.ctx.set_accessibility(true);
         app.setup(&mut host.ctx);
         let dir = tempfile::tempdir().unwrap();
-        for name in ["start", "inbox", "thread", "settings", "compose"] {
+        for name in [
+            "start",
+            "inbox",
+            "thread",
+            "settings",
+            "added",
+            "add-error",
+            "compose",
+        ] {
             {
                 let mut state = app.app.lock();
                 state.screen = crate::Screen::Friends;

@@ -8,13 +8,22 @@ let guest = "did:plc:" + String(repeating: "b", count: 24)
 
 actor TestSpace {
   var member = false
+  var writes = 0
+  var ignoreWrite = false
+  var dropReply = false
+  let external: Bool
   var publicRead = false
   var records = [String: [String: String]]()
   var reads = 0
+  init(external: Bool = false) { self.external = external }
+  func ignoreNextWrite() { ignoreWrite = true }
+  func dropNextReply() { dropReply = true }
+  func seedWriters() { records = [host: ["one": "local"], guest: ["two": "remote"]] }
   func expose() { publicRead = true }
 
   func fetch(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
     let url = request.url!
+    assert(PrivateSession.allows(url), "Unexpected request to an external server")
     let method = url.lastPathComponent
     let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
     func param(_ k: String) -> String? { params.first(where: { $0.name == k })?.value }
@@ -32,16 +41,29 @@ actor TestSpace {
     switch method {
     case host, guest:
       let name = method == host ? "alex" : "bea"
+      let independent = external && method == guest
       out = [
-        "id": method, "alsoKnownAs": ["at://\(name).bsky.social"],
+        "id": method,
+        "alsoKnownAs": [independent ? "at://bea.example.org" : "at://\(name).bsky.social"],
         "service": [
           [
             "id": "#atproto_pds", "type": "AtprotoPersonalDataServer",
-            "serviceEndpoint": "https://\(name).bsky.network",
+            "serviceEndpoint": independent
+              ? "https://independent.example.org" : "https://\(name).bsky.network",
           ]
         ],
       ]
     case "com.atproto.identity.resolveHandle":
+      switch param("handle") {
+      case "offline.example.org": throw URLError(.notConnectedToInternet)
+      case "missing.example.org", "busy.example.org":
+        let status = param("handle") == "missing.example.org" ? 400 : 429
+        return (
+          Data(),
+          HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        )
+      default: break
+      }
       out = ["did": param("handle") == "alex.bsky.social" ? host : guest]
     case "com.atproto.space.createSpace":
       let policy = body["policy"] as! [String: Any]
@@ -51,7 +73,13 @@ actor TestSpace {
       let m = (body["members"] as! [[String: Any]])[0]
       assert(
         m["did"] as? String == guest && m["read"] as? Bool == true && m["write"] as? Bool == true)
-      member = true
+      writes += 1
+      if !ignoreWrite { member = true }
+      ignoreWrite = false
+      if dropReply {
+        dropReply = false
+        throw URLError(.networkConnectionLost)
+      }
     case "com.atproto.memberspace.removeMembers":
       assert(body["dids"] as? [String] == [guest])
       member = false
@@ -134,7 +162,7 @@ actor TestSpace {
     }
     let mock = TestSpace()
     let network = AtprotoNetwork(fetch: { r in try await mock.fetch(r) })
-    func helper(_ id: String) throws -> Helper {
+    func helper(_ id: String, using network: AtprotoNetwork) throws -> Helper {
       let store = MemorySessionStore()
       let auth = AtprotoAuth(client: .loopback(), store: store, network: network)
       let stored = StoredSession(
@@ -147,8 +175,8 @@ actor TestSpace {
       try store.save(JSONEncoder().encode(stored))
       return Helper(auth: auth)
     }
-    var a = try helper(host)
-    var b = try helper(guest)
+    var a = try helper(host, using: network)
+    var b = try helper(guest, using: network)
     let join = Request(op: "join", account: guest, subject: "alex.bsky.social")
     _ = try await a.handle(Request(op: "create", account: host))
     do {
@@ -186,6 +214,54 @@ actor TestSpace {
       fatalError("post to public space")
     } catch Failure.privacy {}
     assert(!PrivateSession.allows(URL(string: "https://bsky.social.example.org")!))
+
+    let other = TestSpace(external: true)
+    var owner = try helper(host, using: AtprotoNetwork(fetch: { try await other.fetch($0) }))
+    func add(_ handle: String) -> Request {
+      Request(op: "add", account: host, owner: host, subject: handle)
+    }
+    for (input, expected) in [
+      ("@bea", Failure.invalidHandle), ("@missing.example.org", .handleNotFound),
+      ("@wrong.example.org", .identity), ("offline.example.org", .offline),
+      ("@busy.example.org", .rate),
+    ] {
+      do {
+        _ = try await owner.handle(add(input))
+        fatalError("accepted \(input)")
+      } catch { assert(Helper.message(error) == expected) }
+    }
+    let person = "  @Bea.Example.org\n"
+    do {
+      _ = try await owner.handle(Request(op: "join", account: host, subject: person))
+      fatalError("joined a group on an unsupported server")
+    } catch Failure.unsupportedHost {}
+    await other.ignoreNextWrite()
+    do {
+      _ = try await owner.handle(add(person))
+      fatalError("confirmed a write missing from the roster")
+    } catch Failure.unconfirmed {}
+    let added = try await owner.handle(add(person))
+    let friend = added.members?.first { $0.did == guest }
+    assert(
+      added.alreadyMember == false && friend?.handle == "bea.example.org"
+        && friend?.external == true)
+    let duplicate = try await owner.handle(add("bea.example.org"))
+    let writes = await other.writes
+    assert(duplicate.alreadyMember == true && duplicate.members?.count == 2 && writes == 2)
+    await other.seedWriters()
+    var reopened = try helper(host, using: AtprotoNetwork(fetch: { try await other.fetch($0) }))
+    let refreshed = try await reopened.handle(sync)
+    assert(refreshed.members?.contains { $0.did == guest } == true)
+    assert(refreshed.writers?.map(\.did) == [host])
+    _ = try await owner.handle(Request(op: "remove", account: host, owner: host, subject: guest))
+    await other.dropNextReply()
+    do {
+      _ = try await owner.handle(add(person))
+      fatalError("unexpected confirmation without a reply")
+    } catch Failure.unconfirmed {}
+    let retry = try await owner.handle(add(person))
+    let attempts = await other.writes
+    assert(retry.alreadyMember == true && attempts == 3)
     print(
       "Passed private space, two accounts, member changes, post retries, incremental sync and public policy rejection"
     )
