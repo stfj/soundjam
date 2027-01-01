@@ -1,11 +1,8 @@
 //! Updates from the releases on GitHub.
 //!
-//! Checks only the configured repository. For a private repository the GitHub
-//! CLI owns authentication and the user opens a release in their browser.
-//! The anonymous REST path also works for public releases. On Windows a
-//! public release with a matching asset and digest can install on request.
-
-mod github;
+//! Use GitHub's anonymous releases API for the configured public repository.
+//! Windows can install a matching executable with a digest on request.
+//! Other platforms open the GitHub release page.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -194,14 +191,6 @@ fn read_release(
     wanted: Option<&str>,
 ) -> Result<Option<Release>, String> {
     let release: ReleaseJson = serde_json::from_slice(body).map_err(|e| e.to_string())?;
-    offer(release, current, wanted)
-}
-
-fn offer(
-    release: ReleaseJson,
-    current: &str,
-    wanted: Option<&str>,
-) -> Result<Option<Release>, String> {
     if release.draft || release.prerelease || !newer(&release.tag_name, current) {
         return Ok(None);
     }
@@ -323,10 +312,6 @@ fn note_lines(body: &str) -> Vec<Line> {
 /// list of releases: someone who skipped a few reads what they all changed.
 fn read_notes(body: &[u8], current: &str, latest: &str) -> Result<Vec<Note>, String> {
     let releases: Vec<ReleaseJson> = serde_json::from_slice(body).map_err(|e| e.to_string())?;
-    Ok(release_notes(releases, current, latest))
-}
-
-fn release_notes(releases: Vec<ReleaseJson>, current: &str, latest: &str) -> Vec<Note> {
     let mut notes: Vec<Note> = releases
         .into_iter()
         .filter(|r| !r.draft && !r.prerelease)
@@ -346,7 +331,7 @@ fn release_notes(releases: Vec<ReleaseJson>, current: &str, latest: &str) -> Vec
             std::cmp::Ordering::Equal
         }
     });
-    notes
+    Ok(notes)
 }
 
 fn client(redirect: reqwest::redirect::Policy) -> Result<reqwest::Client, String> {
@@ -371,11 +356,7 @@ async fn ask(
     if let Some(tag) = etag {
         request = request.header(IF_NONE_MATCH, tag);
     }
-    let response = request.send().await.map_err(|e| e.to_string())?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err("For private Soundjam releases, sign in to GitHub CLI with an account that can read stfj/soundjam.".into());
-    }
-    response.error_for_status().map_err(|e| e.to_string())
+    request.send().await.map_err(|e| e.to_string())
 }
 
 async fn check(
@@ -394,6 +375,24 @@ async fn check(
             .map(|(tag, release)| (release, Some(tag)))
             .ok_or_else(|| tr("no public release was found").to_string());
     }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        // GitHub also returns 404 for inaccessible repositories. Confirm that
+        // the release list is readable before reporting an empty channel.
+        let list = ask(client, format!("{base}?per_page=1"), None).await?;
+        let body = list
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .bytes()
+            .await
+            .map_err(|e| e.to_string())?;
+        let releases: Vec<ReleaseJson> =
+            serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+        if releases.iter().all(|r| r.draft || r.prerelease) {
+            return Ok((None, None));
+        }
+        return Err(tr("no public release was found").to_string());
+    }
+    let response = response.error_for_status().map_err(|e| e.to_string())?;
     let tag = response.headers().get(ETAG).cloned();
     let body = response.bytes().await.map_err(|e| e.to_string())?;
     let wanted = asset_name(std::env::consts::OS, std::env::consts::ARCH);
@@ -402,7 +401,12 @@ async fn check(
     };
     let notes = async {
         let list = ask(client, format!("{base}?per_page=30"), None).await?;
-        let body = list.bytes().await.map_err(|e| e.to_string())?;
+        let body = list
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .bytes()
+            .await
+            .map_err(|e| e.to_string())?;
         read_notes(&body, VERSION, &release.version)
     }
     .await;
@@ -639,12 +643,6 @@ impl App {
                 self.updater.in_flight = true;
                 let cached = self.updater.cached.take();
                 let request = async move {
-                    if let Some(gh) = github::executable() {
-                        if let Ok(release) = github::check(gh, repository).await {
-                            return Ok((release, None));
-                        }
-                    }
-                    // The anonymous fallback never receives CLI credentials.
                     let base = format!("https://api.github.com/repos/{repository}/releases");
                     let http = client(reqwest::redirect::Policy::none())?;
                     check(&http, &base, cached).await
@@ -836,6 +834,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_repo_without_releases_is_distinct_from_an_unreadable_repo() {
+        let http = local_client();
+        let (base, server) = replies(vec![
+            ("404 Not Found", String::new()),
+            ("200 OK", "[]".into()),
+            ("404 Not Found", String::new()),
+            ("404 Not Found", String::new()),
+        ])
+        .await;
+        assert_eq!(check(&http, &base, None).await.unwrap(), (None, None));
+        assert!(check(&http, &base, None).await.is_err());
+        let requests = server.await.unwrap();
+        assert!(requests.iter().all(|req| !req.contains("authorization:")));
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires the public GitHub API"]
+    async fn check_public_github_releases() {
+        let base = format!(
+            "https://api.github.com/repos/{}/releases",
+            RELEASE_REPOSITORY.unwrap()
+        );
+        let http = client(reqwest::redirect::Policy::none()).unwrap();
+        check(&http, &base, None)
+            .await
+            .expect("Read Soundjam releases");
+    }
+
+    #[tokio::test]
     async fn an_unchanged_release_reuses_the_notes_without_a_second_list() {
         let http = local_client();
         let latest = String::from_utf8(release("v99.0.0", "null")).unwrap();
@@ -952,6 +979,22 @@ mod tests {
         assert_eq!(read_release(&body, "0.2.0", windows).unwrap(), None);
         let arm = asset_name("windows", "aarch64");
         assert_eq!(read_release(&body, "0.1.4", arm).unwrap(), None);
+    }
+
+    #[test]
+    fn only_stable_releases_from_soundjam_are_offered() {
+        let body = release("v99.0.0", "null");
+        let mut data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        for flag in ["draft", "prerelease"] {
+            data[flag] = true.into();
+            assert_eq!(
+                read_release(data.to_string().as_bytes(), VERSION, None).unwrap(),
+                None
+            );
+            data[flag] = false.into();
+        }
+        data["html_url"] = "https://github.com/other/fork/releases/tag/v99.0.0".into();
+        assert!(read_release(data.to_string().as_bytes(), VERSION, None).is_err());
     }
 
     #[test]

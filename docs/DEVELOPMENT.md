@@ -78,15 +78,13 @@ Soundjam checks stable releases from `stfj/soundjam` on launch, every five minut
 on demand in General settings. The update source is pinned by `RELEASE_REPOSITORY` in
 `crates/am-ui/src/update.rs`. Changing Cargo metadata or Git remotes leaves it unchanged.
 
-For private releases, the app uses a read-only GraphQL query through the installed
-GitHub CLI. The CLI manages authentication. Checks with no usable CLI session fall back
-to GitHub's anonymous releases API for the same repository. Private releases open
-in a browser on every platform. Windows can also install public releases on request
-when a matching executable and digest are available.
+Checks use the public GitHub API without a token or GitHub CLI. On macOS and Linux,
+Download opens the release in the browser. Windows can install matching executables
+on request after verifying the digest.
 
-Use `cargo test -p am-ui --lib update::` for local fixtures. With a signed-in GitHub
-CLI and repository read access, `cargo test -p am-ui --lib check_private_github_releases -- --ignored`
-exercises the live lookup without publishing a release.
+Run `cargo test -p am-ui --lib update::` for local fixtures. Run
+`cargo test -p am-ui --lib check_public_github_releases -- --ignored` for the live
+read-only public check.
 
 ## Command line
 
