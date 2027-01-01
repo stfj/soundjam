@@ -416,9 +416,7 @@ impl GlassApp {
         if response.clicked() {
             self.open_item(item, list);
         }
-        if let Some(track) = &item.track {
-            self.track_menu(ui, &response, track, app);
-        }
+        self.result_context(ui, &response, app, item);
     }
 
     /// The picture of a category melting into its own colors, with the name.
@@ -499,6 +497,7 @@ impl GlassApp {
                     response.rect.intersects(&ui.clip),
                     item.artwork.as_ref(),
                 );
+                self.result_context(ui, &response, app, item);
                 if response.clicked() {
                     self.open_item(item, items);
                 }
@@ -590,10 +589,8 @@ impl GlassApp {
         if open {
             self.open_item(item, list);
         }
-        if let Some(track) = &item.track {
-            if visible || ui.ctx.popup_open(response.id.with("ctx")) {
-                self.track_menu(ui, &response, track, app);
-            }
+        if visible || ui.ctx.popup_open(response.id.with("ctx")) {
+            self.result_context(ui, &response, app, item);
         }
     }
 
@@ -651,6 +648,18 @@ impl GlassApp {
                 }
             });
             ui.space(spacing::MD);
+        }
+    }
+
+    fn result_context(&mut self, ui: &mut Ui, response: &Response, app: &App, item: &Item) {
+        match item.kind {
+            Kind::Album => self.album_context(ui, response, &item.id, &item.title, &item.subtitle),
+            Kind::Playlist => self.playlist_context(ui, response, &item.id, &item.title),
+            _ => {
+                if let Some(track) = &item.track {
+                    self.track_menu(ui, response, track, app);
+                }
+            }
         }
     }
 

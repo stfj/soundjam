@@ -46,6 +46,7 @@ impl GlassApp {
                 spacing::SM
             };
         let cover = rect(origin.x, top, side, side);
+        self.cover_context(ui, app, head, rect(origin.x, top, width, side));
         // Keep the page tint while scrolling, without any of the wide blur passes.
         let shown = ui
             .ctx

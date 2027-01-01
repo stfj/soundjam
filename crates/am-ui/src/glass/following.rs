@@ -180,6 +180,7 @@ impl GlassApp {
             );
         }
         ui.focus_ring(id, area, Corner::Radius(13.));
+        self.album_context(ui, &response, &r.id, &r.title, &r.artist);
         if response.clicked {
             self.send(Message::Following(Action::Open(r.id.clone())));
         }

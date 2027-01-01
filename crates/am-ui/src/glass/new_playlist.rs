@@ -190,6 +190,9 @@ impl GlassApp {
                     ui.painter().icon(center, 15.0, Icon::Plus, ink);
                 }
             });
+            self.share_context(ui, &response, || {
+                crate::friends::Action::Share(crate::friends::Music::song(track))
+            });
             if response.clicked() {
                 let toggle = Change::Toggle(Box::new(track.clone()));
                 self.send(Message::NewPlaylist(toggle));

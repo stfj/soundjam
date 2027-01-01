@@ -57,7 +57,7 @@ impl GlassApp {
             ui.space(spacing::SM);
             // Only with an account is there a library to add to.
             let account = page.favourite.is_some();
-            self.draw_featured(ui, app, colors, featured, account);
+            self.draw_featured(ui, app, colors, featured, account, &page.name);
             ui.space(spacing::LG);
         }
         self.draw_top_songs(ui, app, colors, name, page);
@@ -281,6 +281,7 @@ impl GlassApp {
         page: Page,
         featured: &Featured,
         account: bool,
+        artist: &str,
     ) {
         const INSET: f32 = 14.0;
         const ART: f32 = 104.0;
@@ -313,6 +314,7 @@ impl GlassApp {
 
         let left = art.max.x + spacing::LG;
         let mut right = area.max.x - spacing::LG;
+        self.artist_card_menu(ui, &response, &featured.card, artist);
         let mut opened = response.clicked();
         if let (CardLink::Album(id), true) = (&featured.card.link, account) {
             let added = app.added_to_library(id);
@@ -570,15 +572,24 @@ impl GlassApp {
                 return;
             };
             match shelf.shape {
-                CardShape::Cover => self.draw_cover_card(ui, app, card),
+                CardShape::Cover => self.draw_cover_card(ui, app, card, artist),
                 shape => self.draw_shaped_card(ui, app, card, shape),
             }
         });
     }
 
-    fn draw_cover_card(&mut self, ui: &mut Ui, app: &App, card: &ArtistCard) {
+    fn artist_card_menu(&self, ui: &mut Ui, response: &Response, card: &ArtistCard, artist: &str) {
+        match &card.link {
+            CardLink::Album(id) => self.album_context(ui, response, id, &card.title, artist),
+            CardLink::Playlist(id) => self.playlist_context(ui, response, id, &card.title),
+            _ => {}
+        }
+    }
+
+    fn draw_cover_card(&mut self, ui: &mut Ui, app: &App, card: &ArtistCard, artist: &str) {
         let image = self.listed_artwork(card.artwork.as_ref());
         let response = widgets::album_card(ui, &card.title, &card.subtitle, image, app.dark);
+        self.artist_card_menu(ui, &response, card, artist);
         let visible = response.rect.intersects(&ui.clip);
         self.request_card_artwork(visible, card.artwork.as_ref());
         if response.clicked() {

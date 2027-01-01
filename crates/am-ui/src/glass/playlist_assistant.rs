@@ -226,6 +226,7 @@ impl GlassApp {
         let width = ui.available_width();
         let ink = ui.surface.text_color();
         let soft = ui.surface.secondary_color();
+        let top = ui.next_pos();
         ui.styled_text(
             &preview.name,
             TextStyle::new(18.).weight(Weight::Bold).wrap(width),
@@ -234,6 +235,18 @@ impl GlassApp {
         note(ui, &preview.description);
         let count = preview.tracks.len();
         if count > 0 {
+            let area = rect(top.x, top.y, width, ui.next_pos().y - top.y);
+            let hit = ui.interact(ui.make_id("draft-title"), area, Sense::Hover);
+            self.share_context(ui, &hit, || {
+                use crate::friends::{Action, Kind, Music};
+                Action::Share(Music::collection(
+                    Kind::Playlist,
+                    &preview.name,
+                    "",
+                    None,
+                    &preview.tracks,
+                ))
+            });
             let height = (count.min(5) as f32) * 46.;
             ScrollArea::new()
                 .id("playlist-preview")
@@ -245,6 +258,10 @@ impl GlassApp {
                         if !area.intersects(&ui.clip) {
                             continue;
                         }
+                        let hit = ui.interact(ui.make_id(("draft-track", i)), area, Sense::Hover);
+                        self.share_context(ui, &hit, || {
+                            crate::friends::Action::Share(crate::friends::Music::song(t))
+                        });
                         let at = area.min;
                         widgets::text(
                             ui,

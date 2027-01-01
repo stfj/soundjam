@@ -962,6 +962,13 @@ impl GlassApp {
                         response.rect.intersects(&ui.clip),
                         album.artwork.as_ref(),
                     );
+                    self.album_context(
+                        ui,
+                        &response,
+                        album.id.as_str(),
+                        &album.title,
+                        &album.artist,
+                    );
                     if response.clicked() {
                         self.send(Message::OpenAlbum(album.id.0.clone()));
                     }
@@ -1000,6 +1007,7 @@ impl GlassApp {
                         response.rect.intersects(&ui.clip),
                         playlist.artwork.as_ref(),
                     );
+                    self.playlist_context(ui, &response, playlist.id.as_str(), &playlist.name);
                     if response.clicked() {
                         self.send(Message::OpenPlaylist(playlist.id.0.clone()));
                     }

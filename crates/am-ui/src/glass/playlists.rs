@@ -132,9 +132,10 @@ impl GlassApp {
                 }
             }
             Card::Smart(playlist) => {
-                if widgets::album_card(ui, &playlist.name, tr("Smart Playlist"), None, app.dark)
-                    .clicked()
-                {
+                let response =
+                    widgets::album_card(ui, &playlist.name, tr("Smart Playlist"), None, app.dark);
+                self.share_context(ui, &response, || crate::friends::Action::Smart(playlist.id));
+                if response.clicked() {
                     self.send(Message::Navigate(Screen::SmartPlaylist(Some(playlist.id))));
                 }
             }
@@ -144,6 +145,12 @@ impl GlassApp {
                 let count = track_count(playlist.items.len());
                 let response = widgets::album_card(ui, &playlist.name, &count, image, app.dark);
                 self.request_card_artwork(response.rect.intersects(&ui.clip), artwork);
+                self.share_context(ui, &response, || {
+                    crate::friends::Action::playlist(
+                        &crate::local_playlist_id(playlist.id),
+                        &playlist.name,
+                    )
+                });
                 if response.clicked() {
                     self.send(Message::OpenPlaylist(crate::local_playlist_id(playlist.id)));
                 }
@@ -162,7 +169,10 @@ impl GlassApp {
                     self.send(Message::OpenPlaylist(playlist.id.0.clone()));
                 }
                 let menu = response.id.with("ctx");
-                context_menu(ui.ctx, &response, 240.0, |ui| {
+                context_menu(ui.ctx, &response, 260.0, |ui| {
+                    self.share_item(ui, menu, || {
+                        crate::friends::Action::playlist(playlist.id.as_str(), &playlist.name)
+                    });
                     let entry = MenuItem::new(tr("Move to Folder…")).icon(Icon::Folder);
                     if ui.add(entry).clicked() {
                         self.ask_folder_of(&playlist.id.0, &playlist.name);

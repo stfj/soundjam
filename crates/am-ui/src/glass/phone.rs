@@ -333,6 +333,7 @@ impl GlassApp {
         ui.ctx.access_label(response.id, &item.title);
         let visible = area.intersects(&ui.clip);
         self.request_card_artwork(visible, item.artwork.as_ref());
+        self.home_item_context(ui, &response, item);
         if response.clicked() {
             self.open_home_item(item);
         }

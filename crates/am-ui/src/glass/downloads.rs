@@ -89,6 +89,33 @@ impl GlassApp {
                     let response = widgets::album_card(ui, &group.title, &text, image, app.dark);
                     let visible = response.rect.intersects(&ui.clip);
                     self.request_card_artwork(visible, group.artwork.as_ref());
+                    self.share_context(ui, &response, || {
+                        use crate::friends::{Action, Kind, Music};
+                        let (kind, artist, catalog) =
+                            if let Some(id) = group.id.strip_prefix(ALBUM_DOWNLOAD) {
+                                let artist = group
+                                    .album
+                                    .as_ref()
+                                    .map(|a| a.artist.as_str())
+                                    .unwrap_or_default();
+                                let catalog = id
+                                    .bytes()
+                                    .all(|c| c.is_ascii_digit())
+                                    .then(|| id.to_string());
+                                (Kind::Album, artist, catalog)
+                            } else {
+                                let catalog = am_applemusic::link::is_catalog_playlist(&group.id)
+                                    .then(|| group.id.clone());
+                                (Kind::Playlist, "", catalog)
+                            };
+                        Action::Share(Music::collection(
+                            kind,
+                            &group.title,
+                            artist,
+                            catalog,
+                            songs,
+                        ))
+                    });
                     if response.clicked() {
                         let page = Screen::DownloadedGroup(group.id.clone());
                         self.send(Message::Navigate(page));

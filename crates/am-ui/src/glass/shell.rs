@@ -745,12 +745,16 @@ impl GlassApp {
                             screen => Message::Navigate(screen.clone()),
                         });
                     }
-                    // Secondary click on a playlist: the menu offers to delete
-                    // it, locally or on Apple's servers for account playlists.
+                    if let Screen::SmartPlaylist(Some(id)) = screen {
+                        self.share_context(ui, &response, || crate::friends::Action::Smart(*id));
+                    }
                     if let Screen::Playlist(pid) = screen {
                         let menu = response.id.with("ctx");
                         // Only the open menu needs membership and pin neighbours.
-                        context_menu(ui.ctx, &response, 220.0, |ui| {
+                        context_menu(ui.ctx, &response, 260.0, |ui| {
+                            self.share_item(ui, menu, || {
+                                crate::friends::Action::playlist(pid, title)
+                            });
                             let local = crate::collections::local_playlist_row(pid).is_some();
                             let account = app.playlists.iter().any(|p| p.id.0 == *pid);
                             if local || account {

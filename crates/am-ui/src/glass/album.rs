@@ -273,6 +273,8 @@ impl GlassApp {
             app.detail_loading,
         );
 
+        let bounds = rect(origin.x, origin.y - ABOVE, width, side * MELTED + 42.);
+        self.cover_context(ui, app, head, bounds);
         self.page_back(ui, app, page, origin);
         playlist_share_button(ui, app, page, origin);
 
@@ -306,6 +308,14 @@ impl GlassApp {
         ui.allocate(vec2(width, y - origin.y));
         ui.space(spacing::LG);
         page
+    }
+
+    fn cover_context(&mut self, ui: &mut Ui, app: &App, head: &Head<'_>, bounds: Rect) {
+        let id = ui.make_id(("collection-cover", head.id));
+        let target = ui.interact(id, bounds, Sense::Hover);
+        if target.secondary_clicked || ui.ctx.popup_open(id.with("ctx")) {
+            self.collection_menu(ui, &target, app, head.tracks);
+        }
     }
 
     /// The colors of the page of `artwork`, and whether it has arrived.

@@ -459,6 +459,7 @@ impl GlassApp {
                 if hit.hovered {
                     ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
                 }
+                self.share_context(ui, &hit, || crate::friends::Action::blog(r));
                 if hit.clicked() {
                     self.discover(A::Open(r.key));
                 }
@@ -562,6 +563,8 @@ impl GlassApp {
         let width = ui.available_width();
         let side = (width * 0.32).clamp(80., 194.);
         let area = ui.allocate(vec2(width, side));
+        let hit = ui.interact(ui.make_id(("blog-cover", r.key)), area, Sense::Hover);
+        self.share_context(ui, &hit, || crate::friends::Action::blog(r));
         self.release_cover(ui, rect(area.min.x, area.min.y, side, side), r, app.dark);
         let start = area.min + vec2(side + 16., 6.);
         let room = width - side - 16.;
@@ -683,6 +686,7 @@ impl GlassApp {
                     } else {
                         t.name.clone()
                     };
+                    let top = ui.next_pos();
                     settings::row(ui, &format!("{}    {label}", i + 1), "", 99., |ui, _| {
                         ui.horizontal(|ui| {
                             caption(ui, &format!("{}:{:02}", t.length / 60, t.length % 60));
@@ -691,6 +695,14 @@ impl GlassApp {
                             }
                         });
                     });
+                    let area = rect(
+                        top.x,
+                        top.y,
+                        (ui.available_width() - 110.).max(1.),
+                        ui.next_pos().y - top.y,
+                    );
+                    let hit = ui.interact(ui.make_id(("blog-song", r.key, i)), area, Sense::Hover);
+                    self.share_context(ui, &hit, || crate::friends::Action::blog_song(r, t));
                 }
             }),
         }

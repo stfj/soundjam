@@ -61,8 +61,41 @@ impl GlassApp {
     fn friends_action(&self, a: A) {
         self.send(Message::Friends(Box::new(a)));
     }
-    pub(super) fn share_music(&self, music: Music) {
-        self.friends_action(A::Share(music));
+
+    /// Copy metadata or load tracks only after the menu item is chosen.
+    pub(super) fn share_item(&self, ui: &mut Ui, menu: Id, action: impl FnOnce() -> A) {
+        if cfg!(target_os = "macos")
+            && ui
+                .add(MenuItem::new("Share with Friends…").icon(Icon::Mail))
+                .clicked()
+        {
+            ui.ctx.set_popup(menu, false);
+            self.friends_action(action());
+        }
+    }
+
+    pub(super) fn share_context(&self, ui: &mut Ui, target: &Response, action: impl Fn() -> A) {
+        let menu = target.id.with("ctx");
+        if cfg!(target_os = "macos") && (target.secondary_clicked || ui.ctx.popup_open(menu)) {
+            context_menu(ui.ctx, target, 260., |ui| {
+                self.share_item(ui, menu, &action)
+            });
+        }
+    }
+
+    pub(super) fn album_context(
+        &self,
+        ui: &mut Ui,
+        target: &Response,
+        id: &str,
+        title: &str,
+        artist: &str,
+    ) {
+        self.share_context(ui, target, || A::album(id, title, artist));
+    }
+
+    pub(super) fn playlist_context(&self, ui: &mut Ui, target: &Response, id: &str, title: &str) {
+        self.share_context(ui, target, || A::playlist(id, title));
     }
 
     pub(super) fn draw_friends(&mut self, ui: &mut Ui, app: &App) {
@@ -98,6 +131,15 @@ impl GlassApp {
                 body(ui, &f.error);
                 ui.space(6.);
             }
+            if f.page == Page::Compose && f.draft.is_none() {
+                if f.preparing {
+                    muted(ui, "Preparing your share…");
+                }
+                if form::link(ui, "Cancel") {
+                    self.friends_action(A::Discard);
+                }
+                return;
+            }
             if !f.connected() {
                 self.group_settings(ui, f);
                 return;
@@ -115,7 +157,9 @@ impl GlassApp {
         let Some(m) = &f.draft else { return };
         heading(ui, &m.title);
         muted(ui, &summary(m));
-        if m.songs.len() > crate::friends::MAX_SONGS {
+        if m.songs.is_empty() && m.catalog.is_none() {
+            body(ui, "There are no songs to share in this collection.");
+        } else if m.songs.len() > crate::friends::MAX_SONGS {
             body(ui, "This collection is too large. Choose up to 300 songs or share a public Apple Music playlist.");
         } else {
             let group = f.name(f.owner().unwrap_or_default());
@@ -365,6 +409,7 @@ impl GlassApp {
             }
             let key = ui.make_id(("friend-item", id));
             let response = ui.interact(key, area, Sense::Click);
+            self.share_context(ui, &response, || A::Share(m.clone()));
             ui.ctx.focusable(key);
             ui.ctx.access_label(
                 key,
@@ -467,7 +512,7 @@ impl GlassApp {
             );
             body(
                 ui,
-                "Open the ••• menu on a song, album or playlist and choose Share with Friends.",
+                "Right-click a song, album or playlist and choose Share with Friends.",
             );
             if f.owner() == Some(f.me()) && f.members.len() == 1 && small(ui, "Add Friends") {
                 self.friends_action(A::Page(Page::Settings));
@@ -489,8 +534,17 @@ impl GlassApp {
                 when(entry.post.time)
             ),
         );
+        let start = ui.next_pos();
         heading(ui, &m.title);
         muted(ui, &summary(m));
+        let area = rect(
+            start.x,
+            start.y,
+            ui.available_width(),
+            ui.next_pos().y - start.y,
+        );
+        let hit = ui.interact(ui.make_id(("friend-music", id)), area, Sense::Hover);
+        self.share_context(ui, &hit, || A::Share(m.clone()));
         if !entry.post.note.is_empty() {
             body(ui, &entry.post.note);
         }
@@ -639,4 +693,101 @@ async fn friends_preview() {
             save_preview(&host, w, h, &format!("friends-{w}-{name}"));
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn right_click_shares_the_target_without_playing_or_posting() {
+    use crate::glass::preview_tests::{filed_playlists, preview_app, services, track};
+    use crate::Screen;
+    use rust_glass::{headless::Headless, input::Event, App as _};
+
+    let services = services().await;
+    for (screen, label, sidebar, kind) in [
+        (Screen::Songs, track(1).title, false, Kind::Song),
+        (Screen::Albums, "Second album".into(), false, Kind::Album),
+        (
+            Screen::Playlists,
+            "Test playlist".into(),
+            false,
+            Kind::Playlist,
+        ),
+        (Screen::Songs, "Test playlist".into(), true, Kind::Playlist),
+        (
+            Screen::Album("42".into()),
+            "Cover".into(),
+            false,
+            Kind::Album,
+        ),
+    ] {
+        let mut app = preview_app(services.clone());
+        let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        app.input = tx;
+        {
+            let mut state = app.app.lock();
+            state.trust_library();
+            state.screen = screen;
+            state.collapsed_sections.clear();
+            state.playlists = filed_playlists().0;
+            state.playlists[0].name = "Test playlist".into();
+            state.playlists[0].id = am_core::Id::new("pl.example");
+            state.playlists[0].library_year = Some(2026);
+            state.library.albums[1].id = am_core::Id::new("42");
+            state.library.albums[1].title = "Second album".into();
+            state.detail_title = "Cover".into();
+            state.detail_tracks = state.library.tracks.clone().into();
+            state.detail_loading = false;
+        }
+        let mut host = Headless::new(1150, 1120, 1.).unwrap();
+        host.ctx.set_accessibility(true);
+        app.setup(&mut host.ctx);
+        host.settle(&mut app, 0.45);
+        let at = if label == "Cover" {
+            vec2(700., 125.)
+        } else {
+            host.ctx
+                .access_nodes()
+                .iter()
+                .find(|n| n.label == label && (n.rect.min.x < 240.) == sidebar)
+                .unwrap_or_else(|| panic!("missing {label}, sidebar {sidebar}"))
+                .rect
+                .center()
+        };
+        host.step(&mut app, 1. / 60., &[Event::PointerMoved(at)]);
+        host.step(&mut app, 1. / 60., &[Event::SecondaryDown]);
+        host.settle(&mut app, 0.4);
+        let item = host
+            .ctx
+            .access_nodes()
+            .iter()
+            .find(|n| n.label == "Share with Friends…")
+            .unwrap_or_else(|| panic!("missing action for {label}, sidebar {sidebar}"))
+            .rect
+            .center();
+        for event in [
+            Event::PointerMoved(item),
+            Event::PointerDown,
+            Event::PointerUp,
+        ] {
+            host.step(&mut app, 1. / 60., &[event]);
+        }
+        let mut drafts = Vec::new();
+        while let Ok(m) = messages.try_recv() {
+            match m {
+                Message::Friends(a) => match *a {
+                    A::Share(music) => drafts.push(music),
+                    _ => panic!("unexpected Friends action"),
+                },
+                Message::PlayTracks { .. }
+                | Message::PlayTrack(_)
+                | Message::OpenPlaylist(_)
+                | Message::OpenAlbum(_) => panic!("right click leaked to main action"),
+                _ => {}
+            }
+        }
+        assert_eq!(drafts.len(), 1, "{label}, sidebar {sidebar}");
+        assert_eq!(drafts[0].title, label);
+        assert_eq!(drafts[0].kind, kind);
+    }
+    services.engine.shutdown();
 }

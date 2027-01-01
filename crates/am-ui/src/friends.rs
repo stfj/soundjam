@@ -2,12 +2,14 @@
 //! markers live on disk. Each writer owns their posts in the same AT space.
 mod bridge;
 mod playback;
+mod share;
 use crate::{App, Message, Screen, Task};
 use am_core::Track;
 use bridge::{Bridge, Response};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+pub(crate) use share::album_link;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -88,7 +90,9 @@ pub struct Music {
 }
 impl Music {
     pub fn song(track: &Track) -> Self {
-        let s = Song::from(track);
+        Self::from_song(Song::from(track))
+    }
+    fn from_song(s: Song) -> Self {
         Self {
             kind: Kind::Song,
             title: s.title.clone(),
@@ -261,6 +265,8 @@ pub struct Friends {
     pub status: String,
     pub error: String,
     pub draft: Option<Music>,
+    share_id: u64,
+    pub preparing: bool,
     pub note: String,
     pub reply: String,
     pub parent: Option<String>,
@@ -281,6 +287,9 @@ pub struct Friends {
 #[derive(Clone, Debug)]
 pub enum Action {
     Share(Music),
+    Smart(u64),
+    Prepare(share::Source),
+    Prepared(u64, Result<Music, String>),
     Page(Page),
     Filter(Filter),
     Handle(String),
@@ -414,6 +423,7 @@ impl Friends {
     }
     fn page(&mut self, page: Page) {
         if self.page != page {
+            self.preparing = false;
             self.stop_matching();
             self.tracks.clear();
             self.parent = None;
@@ -700,11 +710,19 @@ impl App {
         }
         match action {
             Action::Share(music) => {
-                f.draft = Some(music);
-                f.pending = None;
-                f.note.clear();
-                f.page(Page::Compose);
+                f.begin_share(Some(music));
                 return self.navigate(Screen::Friends);
+            }
+            Action::Smart(id) => return self.share_smart(id),
+            Action::Prepare(source) => return self.prepare_share(source),
+            Action::Prepared(id, result) => {
+                if f.preparing && f.share_id == id {
+                    f.preparing = false;
+                    match result {
+                        Ok(music) => f.draft = Some(music),
+                        Err(error) => f.error = error,
+                    }
+                }
             }
             Action::Page(page) => {
                 f.pending = None;

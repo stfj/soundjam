@@ -94,11 +94,7 @@ fn complete_album(app: &App) -> Option<String> {
     if !id.starts_with("l.") || album.id.as_str() != id {
         return None;
     }
-    use am_applemusic::link::AppleLink;
-    match AppleLink::parse(album.about.url.as_deref()?)? {
-        AppleLink::Album { id, song: None } => Some(id),
-        _ => None,
-    }
+    crate::friends::album_link(album)
 }
 
 /// The album whose page is open, also when it is one of the downloads.
@@ -252,8 +248,8 @@ impl GlassApp {
                 self.open_assistant(tracks.to_vec());
                 close(ui);
             }
-            if cfg!(target_os = "macos") && item(ui, "Share with Friends…", Icon::Mail) {
-                use crate::friends::{Kind, Music};
+            self.share_item(ui, menu, || {
+                use crate::friends::{Action, Kind, Music};
                 let (kind, by, catalog) = if album {
                     let artist = app
                         .detail_album
@@ -275,15 +271,14 @@ impl GlassApp {
                             .map(str::to_owned),
                     )
                 };
-                self.share_music(Music::collection(
+                Action::Share(Music::collection(
                     kind,
                     &app.detail_title,
                     by,
                     catalog,
                     tracks,
-                ));
-                close(ui);
-            }
+                ))
+            });
             if item(ui, tr("Play Next"), Icon::Forward) {
                 self.send(Message::Collection(CollectionMessage::QueueNext(
                     tracks.to_vec(),

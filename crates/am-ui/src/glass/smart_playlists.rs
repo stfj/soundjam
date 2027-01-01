@@ -103,7 +103,11 @@ impl GlassApp {
                 tr("Only on This PC"),
                 track_count(order.len())
             );
+            let top = ui.next_pos();
             widgets::page_title(ui, &list.name, Some(&subtitle), app.dark);
+            let bounds = rect(top.x, top.y, ui.available_width(), ui.next_pos().y - top.y);
+            let title = ui.interact(ui.make_id(("smart-title", list.id)), bounds, Sense::Hover);
+            self.share_context(ui, &title, || crate::friends::Action::Smart(list.id));
             ui.horizontal(|ui| {
                 ui.add_enabled(!order.is_empty(), |ui| {
                     if ui

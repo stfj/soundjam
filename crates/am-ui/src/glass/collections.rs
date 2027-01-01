@@ -267,6 +267,9 @@ impl GlassApp {
         // What cannot be played offers neither playing nor keeping it.
         let playable = !track.info.unavailable;
 
+        self.share_item(ui, menu, || {
+            crate::friends::Action::Share(crate::friends::Music::song(track))
+        });
         // Pin: shared with the account, so the other devices show it too.
         if library_song {
             let pinned = app.song_pinned(&track.id.0);
@@ -349,14 +352,6 @@ impl GlassApp {
                 .clicked()
         {
             self.open_assistant(vec![track.clone()]);
-            close(ui);
-        }
-        if cfg!(target_os = "macos")
-            && ui
-                .add(MenuItem::new("Share with Friends…").icon(Icon::Mail))
-                .clicked()
-        {
-            self.share_music(crate::friends::Music::song(track));
             close(ui);
         }
         let current = queued.is_none() && app.now_playing().is_some_and(|now| now.id == track.id);

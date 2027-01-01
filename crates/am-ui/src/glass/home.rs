@@ -162,6 +162,7 @@ impl GlassApp {
         ui.focus_ring(response.id, response.rect, Corner::Radius(rounded::COVER));
         let visible = response.rect.intersects(&ui.clip);
         self.request_card_artwork(visible, item.artwork.as_ref());
+        self.home_item_context(ui, &response, item);
         if response.clicked() {
             self.open_home_item(item);
         }
@@ -223,6 +224,16 @@ impl GlassApp {
                 0
             };
             self.send(Message::HomePage { index, first: page });
+        }
+    }
+
+    pub(super) fn home_item_context(&self, ui: &mut Ui, response: &Response, item: &HomeItem) {
+        match item.kind {
+            ItemKind::Album => {
+                self.album_context(ui, response, &item.id, &item.title, &item.subtitle)
+            }
+            ItemKind::Playlist => self.playlist_context(ui, response, &item.id, &item.title),
+            _ => {}
         }
     }
 
@@ -315,6 +326,7 @@ impl GlassApp {
                 }
             }
         }
+        self.home_item_context(ui, &response, item);
         if response.clicked() {
             self.open_home_item(item);
         }
