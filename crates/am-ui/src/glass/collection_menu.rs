@@ -246,6 +246,12 @@ impl GlassApp {
                 ui.ctx.set(face, 1u8);
                 ui.ctx.request_repaint();
             }
+            if tracks.len() <= crate::playlist_assistant::MAX_SELECTED
+                && item(ui, "Create with Claude…", Icon::Compose)
+            {
+                self.open_assistant(tracks.to_vec());
+                close(ui);
+            }
             if item(ui, tr("Play Next"), Icon::Forward) {
                 self.send(Message::Collection(CollectionMessage::QueueNext(
                     tracks.to_vec(),

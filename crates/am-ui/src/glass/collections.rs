@@ -343,6 +343,14 @@ impl GlassApp {
             ui.ctx.set(face_id, 1u8);
             ui.ctx.request_repaint();
         }
+        if playable
+            && ui
+                .add(MenuItem::new("Create with Claude…").icon(Icon::Compose))
+                .clicked()
+        {
+            self.open_assistant(vec![track.clone()]);
+            close(ui);
+        }
         let current = queued.is_none() && app.now_playing().is_some_and(|now| now.id == track.id);
         if current {
             let playing = app.transport_state() == am_audio::Transport::Playing;

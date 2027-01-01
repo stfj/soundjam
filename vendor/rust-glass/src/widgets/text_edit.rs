@@ -463,11 +463,14 @@ impl Widget for TextEdit<'_> {
             e.scroll = e.scroll.clamp(0.0, (l.size.x - view).max(0.0));
         }
         ui.ctx.set(id, e);
-        if before != *self.text || hist.known.is_none() {
-            hist.known = Some(self.text.clone());
+        // Never keep a copy of a password or API key in the widget's undo history.
+        if !self.password {
+            if before != *self.text || hist.known.is_none() {
+                hist.known = Some(self.text.clone());
+            }
+            hist.caret = e.cursor;
+            ui.ctx.set(id.with("undo"), hist);
         }
-        hist.caret = e.cursor;
-        ui.ctx.set(id.with("undo"), hist);
 
         let f = ui.ctx.animate_bool(id.with("f"), r.focused, Tuning::SMOOTH);
         let hov = ui.ctx.animate_bool(id.with("h"), r.hovered, Tuning::SNAP);
@@ -558,8 +561,10 @@ impl Widget for TextEdit<'_> {
                 let mut hist: History = ui.ctx.take(id.with("undo"));
                 hist.record(Kind::Other, self.text, &e, now);
                 self.text.clear();
-                hist.known = Some(String::new());
-                ui.ctx.set(id.with("undo"), hist);
+                if !self.password {
+                    hist.known = Some(String::new());
+                    ui.ctx.set(id.with("undo"), hist);
+                }
                 ui.ctx.set_focus(Some(id));
             }
             if x.hovered {

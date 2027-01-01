@@ -60,6 +60,21 @@ Reopen **AirPlay** and click **Restore Previous Output** to leave AirPlay in Sou
 If you changed the Mac’s default output, change it back in Control Center as well.
 The app keeps your local device and bit-perfect preferences for when you switch back or relaunch.
 
+### Create a playlist with Claude
+
+Open **Create Playlist → Create with Claude…** and describe what you want. For example, “Keep these two songs, add six tracks for a late drive and end with the quieter one.” You can start from a song, album or playlist menu, or pick songs under **Add Some Songs** in the editor.
+
+- **Keep selected** mixes your picks with recommendations. **Inspiration only** replaces your picks with new suggestions when you accept the draft. **Reorder only** uses exactly your selection and needs at least two songs.
+- Click **Generate Draft** to send the request. Soundjam matches the returned titles and artists against your library, then searches Apple Music for missing suggestions if connected. Check the order and the list of unmatched songs. Only matched songs go into the playlist.
+- **Use Draft** fills the editor and keeps any name and description you already entered. Make any changes and click **Create** to save. Choose **Only on This PC** to keep the playlist local.
+
+**Choosing a connection**
+
+- On macOS and Linux, the default runs your own [Claude Code CLI](https://code.claude.com/docs/en/headless). Install a current version and sign in with `claude auth login` in Terminal. Soundjam looks for `claude` in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. The CLI manages its own login and uses your account’s plan limits and billing settings. Soundjam disables tools and session saving for these requests and excludes API keys from the CLI environment. There is no automatic switch to the paid API.
+- **Claude API** uses Anthropic’s [Messages API with structured JSON](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) and is billed separately. Enter a key for one request or launch Soundjam with `ANTHROPIC_API_KEY` set. Soundjam does not save the key to disk.
+
+Claude receives your description, the chosen mode and the selected songs’ titles, artists, albums, genres and durations. The request excludes audio, file paths, artwork and the rest of the library. The limits are 2,000 characters, 60 selected songs and 30 new recommendations per request.
+
 ### Manual Play
 
 Open **Library → Manual Play** and subscribe to a suggested publication or enter a public HTTPS website, RSS, Atom or newsletter address. A website needs to advertise a feed. Substack homepages also work. Soundjam does not sign in to publications or read email.

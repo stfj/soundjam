@@ -303,6 +303,7 @@ impl App {
         if added.iter().any(|song| !self.can_travel(song.id.as_str())) {
             self.new_playlist.only_here = true;
         }
+        self.playlist_assistant.invalidate();
         self.new_playlist.songs.extend(added);
         self.new_playlist.search.clear();
         self.navigate(Screen::NewPlaylist)
@@ -705,7 +706,16 @@ impl App {
                 self.artists.remove_route(&name);
                 return self.navigate(Screen::Artist(name));
             }
-            Message::NewPlaylist(change) => self.new_playlist.change(change),
+            Message::NewPlaylist(change) => {
+                let toggle = matches!(change, NewPlaylistMessage::Toggle(_));
+                self.new_playlist.change(change);
+                if toggle {
+                    self.playlist_assistant.invalidate();
+                    if self.new_playlist.songs.is_empty() {
+                        self.playlist_assistant.mode = Default::default();
+                    }
+                }
+            }
             Message::CreatePlaylist => {
                 let connected = self.services.apple.read().is_some();
                 let form = std::mem::take(&mut self.new_playlist);
@@ -714,6 +724,7 @@ impl App {
                     self.new_playlist = form;
                     return Task::none();
                 }
+                self.playlist_assistant.reset();
                 let share = connected && !form.only_here;
                 // A song that is only here cannot be in a playlist of the account.
                 let songs: Vec<Track> = form

@@ -130,6 +130,7 @@ mod motion;
 mod new_playlist;
 mod phone;
 mod player;
+mod playlist_assistant;
 mod playlist_folders;
 mod playlists;
 mod properties;

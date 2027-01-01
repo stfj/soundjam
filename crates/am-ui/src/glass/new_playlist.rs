@@ -18,6 +18,8 @@ impl GlassApp {
         widgets::page_title(ui, tr("Create Playlist"), None, app.dark);
         let width = ui.available_width().min(super::settings::PAGE);
         ui.vertical(width, |ui| {
+            self.draw_assistant(ui, app);
+            ui.space(spacing::XL);
             let beside = width >= BESIDE;
             let share = if beside {
                 (COVER + 10.0) / (width - COVER - 10.0 - form::GAP)

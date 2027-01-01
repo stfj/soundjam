@@ -48,6 +48,7 @@ mod navigation;
 #[cfg(any(target_os = "android", target_os = "tvos"))]
 mod no_clipboard;
 mod pictures;
+mod playlist_assistant;
 mod playlist_cover;
 mod playlist_edit;
 mod playlist_folders;
@@ -430,6 +431,7 @@ impl std::fmt::Debug for SignInInput {
 pub enum Message {
     Navigate(Screen),
     Discovery(Box<discovery::Action>),
+    PlaylistAssistant(Box<playlist_assistant::Action>),
     PauseSharing(bool),
     SetDiscord(am_config::DiscordConfig),
     DiscordStatus(String, discord::Status),
@@ -1127,6 +1129,7 @@ impl SyncScope {
             | Screen::Songs
             | Screen::LocalSongs
             | Screen::Artists
+            | Screen::NewPlaylist
             | Screen::Search => (true, false, false),
             Screen::Albums | Screen::RecentlyAdded => (false, true, false),
             Screen::Library => (true, true, false),
@@ -1599,6 +1602,7 @@ pub struct App {
     cover_uploads: HashMap<String, playlist_cover::Upload>,
     local_editor: local_editor::LocalEditor,
     pub(crate) new_playlist: NewPlaylist,
+    playlist_assistant: playlist_assistant::Assistant,
     /// Room taken on the disk, once measured.
     pub(crate) storage: Option<Storage>,
     pub(crate) listening: Option<[Listening; 3]>,
@@ -1920,6 +1924,7 @@ impl App {
             cover_uploads: HashMap::new(),
             local_editor: Default::default(),
             new_playlist: NewPlaylist::default(),
+            playlist_assistant: Default::default(),
             storage: None,
             listening: None,
             listening_week: None,
@@ -2153,7 +2158,12 @@ impl App {
             ]),
             Screen::NewPlaylist => {
                 self.new_playlist.folder = None;
-                Task::done(Message::LoadCollections)
+                let collections = Task::done(Message::LoadCollections);
+                if self.library_lists.songs_are_fresh() {
+                    collections
+                } else {
+                    Task::batch([collections, Task::done(Message::OpenLibraryPage)])
+                }
             }
             Screen::Search if !self.library_lists.songs_are_fresh() => Task::batch([
                 Task::done(Message::Search(search::SearchMsg::LoadCategories)),
@@ -2695,6 +2705,7 @@ impl App {
             Message::ResetSettings(page) => return self.reset_settings(page),
             Message::Navigate(screen) => return self.navigate(screen),
             Message::Discovery(action) => return self.discovery_update(*action),
+            Message::PlaylistAssistant(action) => return self.update_assistant(*action),
             Message::PauseSharing(paused)
             | Message::LastFm(lastfm::Action::SharingPaused(paused)) => {
                 self.services.config.lock().paused_sharing = paused;
