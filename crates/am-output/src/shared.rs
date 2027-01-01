@@ -247,39 +247,6 @@ pub fn open(
 ) -> Result<Box<dyn AudioSink>, OutputError> {
     let host = host();
     let device = open_device(&host, request.device.as_deref())?;
-    open_on(request, packer, device, true)
-}
-
-// Open the enumerated HAL device, not a DefaultOutput unit that would follow
-// the default back to the Mac if the receiver disappears.
-#[cfg(target_os = "macos")]
-pub(crate) fn open_airplay(
-    request: &OpenRequest,
-    packer: Box<dyn Packer>,
-    id: u32,
-) -> Result<Box<dyn AudioSink>, OutputError> {
-    let device = host()
-        .devices()
-        .map_err(|_| OutputError::NoDevice)?
-        .find(|device| {
-            let cpal::platform::DeviceInner::CoreAudio(mac) = device.as_inner();
-            mac.audio_device_id() == id
-        })
-        .ok_or(OutputError::Unavailable(
-            "The selected AirPlay speaker disconnected.",
-        ))?;
-    let mut request = request.clone();
-    request.format = DeviceFormat::new(SampleKind::F32, 44_100, 2);
-    request.buffer_frames = 0;
-    open_on(&request, packer, device, false)
-}
-
-fn open_on(
-    request: &OpenRequest,
-    packer: Box<dyn Packer>,
-    device: cpal::Device,
-    autoplay: bool,
-) -> Result<Box<dyn AudioSink>, OutputError> {
     let source_kind = request.samples;
     let chosen_kind = container_kind(request.format.sample_kind);
 
@@ -323,7 +290,7 @@ fn open_on(
     let feed = Feed {
         frames: Arc::new(AtomicU64::new(0)),
         underruns: Arc::new(AtomicU64::new(0)),
-        running: Arc::new(AtomicBool::new(autoplay)),
+        running: Arc::new(AtomicBool::new(true)),
         alive: Arc::new(AtomicBool::new(true)),
         error: Arc::new(Mutex::new(None)),
         volume: request.volume.clone(),
@@ -352,12 +319,10 @@ fn open_on(
             message,
         }
     })?;
-    if autoplay {
-        stream.play().map_err(|e| OutputError::Backend {
-            backend: "cpal",
-            message: e.to_string(),
-        })?;
-    }
+    stream.play().map_err(|e| OutputError::Backend {
+        backend: "cpal",
+        message: e.to_string(),
+    })?;
 
     Ok(Box::new(CpalSink {
         device_format,

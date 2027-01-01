@@ -317,16 +317,6 @@ fn find(wanted: Option<&str>) -> Result<ObjectId, OutputError> {
     }
 }
 
-/// Control Center creates an actual Core Audio output once the Mac connects.
-/// Never treat an ordinary default output (or a device named "AirPlay") as one.
-pub(crate) fn airplay_output() -> Option<u32> {
-    let id = find(None).ok()?;
-    (get::<u32>(id, at(TRANSPORT, GLOBAL)).ok()? == code(b"airp")
-        && get::<u32>(id, at(ALIVE, GLOBAL)).ok()? != 0
-        && !list::<u32>(id, at(STREAMS, OUTPUT)).ok()?.is_empty())
-    .then_some(id)
-}
-
 /// Whether a device is reached over Bluetooth, which compresses the sound again.
 fn over_bluetooth(transport: u32) -> bool {
     matches!(transport, BLUETOOTH | BLUETOOTH_LE)

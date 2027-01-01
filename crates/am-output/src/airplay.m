@@ -146,7 +146,7 @@ static NSData *header(void) {
         });
     }
     if (NSProcessInfo.processInfo.systemUptime - _lastProgress > 20) {
-        am_airplay_error(_token, "The receiver stalled. Select it under Sound in Control Center and choose Use Mac Route.");
+        am_airplay_error(_token, "The receiver stalled. Reopen AirPlay and choose the speaker again.");
         _token = 0;
     }
 }
@@ -348,7 +348,7 @@ void am_airplay_close(void) {
 
 // Leave the current output alone until the user explicitly switches. The
 // native picker handles discovery, pairing codes and receiver selection.
-void am_airplay_choose(int mode, void *context, void (*finish)(void *, int)) {
+void am_airplay_choose(bool active, void *context, void (*finish)(void *, int)) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
         if (!window || window.attachedSheet) {
@@ -359,8 +359,9 @@ void am_airplay_choose(int mode, void *context, void (*finish)(void *, int)) {
         NSAlert *sheet = [NSAlert new];
         sheet.messageText = @"AirPlay";
         sheet.icon = [NSImage imageWithSystemSymbolName:@"airplayaudio" accessibilityDescription:@"AirPlay"];
-        BOOL active = mode != 0;
-        sheet.informativeText = @"For Soundjam only, pick a speaker below and click Use Picker.\n\nIf the speaker stays silent, select it in Control Center → Sound, then click Use Mac Route. That route also carries other Mac audio.";
+        sheet.informativeText = active
+            ? @"Choose another speaker or TV, or restore Soundjam’s previous output."
+            : @"Choose a speaker or TV for Soundjam, then click Use AirPlay.";
         if (!picker) {
             picker = [[AVRoutePickerView alloc] initWithFrame:NSMakeRect(0, 0, 260, 42)];
             picker.player = player;
@@ -369,20 +370,16 @@ void am_airplay_choose(int mode, void *context, void (*finish)(void *, int)) {
         }
         [picker removeFromSuperview];
         sheet.accessoryView = picker;
-        [sheet addButtonWithTitle:mode == 1 ? @"Done" : @"Use Picker"];
-        [sheet addButtonWithTitle:@"Use Mac Route"];
+        [sheet addButtonWithTitle:active ? @"Done" : @"Use AirPlay"];
         if (active) [sheet addButtonWithTitle:@"Restore Previous Output"];
         [sheet addButtonWithTitle:@"Cancel"].keyEquivalent = @"\033";
         [sheet beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
             if (response == NSAlertFirstButtonReturn) {
                 finish(context, 1);
-            } else if (response == NSAlertSecondButtonReturn) {
-                if (mode != 1) closePlayer();
-                finish(context, 3);
-            } else if (active && response == NSAlertThirdButtonReturn) {
+            } else if (active && response == NSAlertSecondButtonReturn) {
                 finish(context, 0);
             } else {
-                if (mode != 1) closePlayer();
+                if (!active) closePlayer();
                 finish(context, 2);
             }
         }];

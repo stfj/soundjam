@@ -1103,16 +1103,10 @@ impl GlassApp {
     fn output_settings(&mut self, ui: &mut Ui, app: &App, config: &am_config::Config) {
         #[cfg(target_os = "macos")]
         {
-            let (text, label) = match app.airplay {
-                Some(am_output::airplay::Route::Mac) => (
-                    "Using the Mac’s connected AirPlay output. Bit-perfect playback is suspended.",
-                    "Change…",
-                ),
-                Some(am_output::airplay::Route::Player) => (
-                    "Using the Soundjam picker. If silent, try Use Mac Route.",
-                    "Change…",
-                ),
-                None => ("Play on an AirPlay speaker or TV.", "Choose…"),
+            let (text, label) = if app.airplay {
+                ("Playing through Soundjam’s AirPlay picker.", "Change…")
+            } else {
+                ("Play on an AirPlay speaker or TV.", "Choose…")
             };
             if button(ui, "AirPlay", tr(text), tr(label)) {
                 self.choose_airplay(app);

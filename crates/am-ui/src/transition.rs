@@ -283,11 +283,11 @@ impl App {
     pub(crate) fn preload_context(&self) -> am_applemusic::PreloadContext {
         let config = self.services.config.lock();
         #[cfg(target_os = "macos")]
-        if let Some(route) = self.airplay {
+        if self.airplay {
             return am_applemusic::PreloadContext::new(
                 config.apple_music.format,
                 false,
-                Some(route.key().into()),
+                Some(am_output::airplay::KEY.into()),
             );
         }
         am_applemusic::PreloadContext::new(

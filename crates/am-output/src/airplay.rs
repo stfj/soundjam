@@ -11,26 +11,11 @@ use am_core::SampleKind;
 
 /// Internal device key. It is never enumerated as local hardware or persisted.
 pub const KEY: &str = "avkit:airplay";
-pub const MAC_KEY: &str = "coreaudio:airplay";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route {
-    Player,
-    Mac,
-}
-
-impl Route {
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Player => KEY,
-            Self::Mac => MAC_KEY,
-        }
-    }
-}
 
 pub fn is_route(key: Option<&str>) -> bool {
-    matches!(key, Some(KEY | MAC_KEY))
+    key == Some(KEY)
 }
+
 const RATE: u32 = 44_100;
 const CHANNELS: usize = 2;
 
@@ -51,28 +36,28 @@ pub(super) fn device(key: &str) -> DeviceInfo {
 }
 
 unsafe extern "C" {
-    fn am_airplay_choose(mode: i32, context: *mut c_void, finish: extern "C" fn(*mut c_void, i32));
+    fn am_airplay_choose(
+        active: bool,
+        context: *mut c_void,
+        finish: extern "C" fn(*mut c_void, i32),
+    );
     fn am_airplay_start(token: u64);
     fn am_airplay_pause(token: u64);
     fn am_airplay_discard(token: u64, resume: bool);
     fn am_airplay_close();
 }
 
-type Selection = Result<Option<Route>, &'static str>;
+type Selection = Result<bool, &'static str>;
 type Completion = Box<dyn FnOnce(Selection) + Send>;
 
 /// The callback runs on the main queue only on confirmation or error.
-pub fn choose(route: Option<Route>, callback: impl FnOnce(Selection) + Send + 'static) {
+pub fn choose(active: bool, callback: impl FnOnce(Selection) + Send + 'static) {
     extern "C" fn finish(context: *mut c_void, answer: i32) {
         // SAFETY: the sheet consumes this allocation exactly once, including on cancel.
         let callback = unsafe { Box::from_raw(context.cast::<Completion>()) };
         let result = match answer {
-            0 => Ok(None),
-            1 => Ok(Some(Route::Player)),
-            3 => match super::coreaudio::airplay_output() {
-                Some(_) => Ok(Some(Route::Mac)),
-                None => Err("Choose an AirPlay speaker in Control Center → Sound first, then click Use Mac Route."),
-            },
+            0 => Ok(false),
+            1 => Ok(true),
             2 => return,
             _ => Err("Cannot open the AirPlay picker. Close other dialogs and try again."),
         };
@@ -80,12 +65,7 @@ pub fn choose(route: Option<Route>, callback: impl FnOnce(Selection) + Send + 's
     }
     let context = Box::into_raw(Box::new(Box::new(callback) as Completion));
     // SAFETY: the context is owned by finish. AppKit work is dispatched to the main queue.
-    let mode = match route {
-        None => 0,
-        Some(Route::Player) => 1,
-        Some(Route::Mac) => 3,
-    };
-    unsafe { am_airplay_choose(mode, context.cast(), finish) };
+    unsafe { am_airplay_choose(active, context.cast(), finish) };
 }
 
 pub fn close() {
@@ -187,12 +167,6 @@ pub(super) fn open(
     }
     if request.samples != SampleKind::F32 {
         return Err(OutputError::FormatRejected(request.format));
-    }
-    if request.device.as_deref() == Some(MAC_KEY) {
-        let id = super::coreaudio::airplay_output().ok_or(OutputError::Unavailable(
-            "AirPlay disconnected. Select the receiver in Control Center → Sound.",
-        ))?;
-        return super::shared::open_airplay(request, packer, id);
     }
     let feed = Arc::new(Feed {
         token: NEXT.fetch_add(1, Ordering::Relaxed),

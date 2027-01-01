@@ -792,7 +792,7 @@ pub enum Message {
     LoadDevices,
     DevicesLoaded(Result<Vec<DeviceInfo>, String>),
     #[cfg(target_os = "macos")]
-    AirPlayChoice(Result<Option<am_output::airplay::Route>, &'static str>),
+    AirPlayChoice(Result<bool, &'static str>),
     SelectDevice(Option<String>),
     ToggleBitPerfect,
     /// The outputs of the mode just chosen, with the key and the name of the one in use.
@@ -1547,7 +1547,7 @@ pub struct App {
     theme_checked: Instant,
     path: PathReport,
     #[cfg(target_os = "macos")]
-    airplay: Option<am_output::airplay::Route>,
+    airplay: bool,
     devices: Vec<DeviceInfo>,
     lyrics: Vec<am_applemusic::lyrics::LyricLine>,
     /// Apple answered that the current song has no lyrics.
@@ -1886,7 +1886,7 @@ impl App {
             theme_checked: Instant::now(),
             path: PathReport::empty(),
             #[cfg(target_os = "macos")]
-            airplay: None,
+            airplay: false,
             devices: Vec::new(),
             lyrics: Vec::new(),
             lyrics_missing: false,
