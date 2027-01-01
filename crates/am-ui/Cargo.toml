@@ -34,6 +34,9 @@ futures-util.workspace = true
 rust-glass.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
+# Read RSS/Atom and discover alternate feed links without running page scripts.
+roxmltree = "0.21.3"
+dom_query = "0.27.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

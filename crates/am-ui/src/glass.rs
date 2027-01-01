@@ -107,6 +107,7 @@ mod collection_menu;
 mod collections;
 mod connect;
 mod discord;
+mod discovery;
 mod downloads;
 mod effects;
 mod equalizer;
@@ -774,6 +775,7 @@ impl GlassApp {
             Screen::Artists => self.draw_artists(ui, app),
             Screen::Songs => self.draw_songs(ui, app),
             Screen::LocalSongs => self.draw_local_songs(ui, app),
+            Screen::ManualPlay => self.draw_discovery(ui, app),
             Screen::Playlists => self.draw_my_playlists(ui, app, metrics),
             Screen::NewPlaylist => self.draw_new_playlist(ui, app),
             Screen::SmartPlaylist(id) => self.draw_smart_playlist(ui, app, *id),
@@ -2154,23 +2156,34 @@ impl AppTrait for GlassApp {
                     }
                     search::back_to_top(ui, &app);
                     let content_width = ui.available_width().min(1280.0);
-                    ScrollArea::new()
-                        .id("apple-music-page")
-                        .content_width(content_width)
-                        .insets(spacing::SM, metrics.bottom_inset)
-                        // These covers run behind the title bar.
-                        .fade(
-                            if matches!(
-                                app.screen,
-                                Screen::Album(_) | Screen::Playlist(_) | Screen::DownloadedGroup(_)
-                            ) {
-                                24.0
-                            } else {
-                                0.0
-                            },
-                            24.0,
-                        )
-                        .show(ui, |ui| self.draw_page(ui, &app, metrics));
+                    let mut draw = |ui: &mut Ui| {
+                        ScrollArea::new()
+                            .id("apple-music-page")
+                            .content_width(content_width)
+                            .insets(spacing::SM, metrics.bottom_inset)
+                            // These covers run behind the title bar.
+                            .fade(
+                                if matches!(
+                                    app.screen,
+                                    Screen::Album(_)
+                                        | Screen::Playlist(_)
+                                        | Screen::DownloadedGroup(_)
+                                ) {
+                                    24.0
+                                } else {
+                                    0.0
+                                },
+                                24.0,
+                            )
+                            .show(ui, |ui| self.draw_page(ui, &app, metrics));
+                    };
+                    if app.screen == Screen::ManualPlay
+                        && app.discovery.page != crate::discovery::Page::Feed
+                    {
+                        ui.scope_id(ui.make_id(("manual-page", &app.discovery.page)), draw);
+                    } else {
+                        draw(ui);
+                    }
                 },
             );
         }

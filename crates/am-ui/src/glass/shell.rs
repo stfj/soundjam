@@ -90,7 +90,7 @@ fn header_height() -> f32 {
 
 /// The pages that can be left out of the sidebar, as they are saved and named.
 /// Account and Settings stay: the way back is there.
-pub(super) const HIDEABLE: [(&str, &str, Screen); 15] = [
+pub(super) const HIDEABLE: [(&str, &str, Screen); 16] = [
     ("home", "Home", Screen::Home),
     ("new", "New", Screen::Browse),
     ("radio", "Radio", Screen::Radio),
@@ -102,6 +102,7 @@ pub(super) const HIDEABLE: [(&str, &str, Screen); 15] = [
     ("artists", "Artists", Screen::Artists),
     ("songs", "Songs", Screen::Songs),
     ("local-songs", "Local Songs", Screen::LocalSongs),
+    ("manual-play", "Manual Play", Screen::ManualPlay),
     ("downloaded", "Downloaded", Screen::Downloaded),
     ("add-song", "Add Song", Screen::ImportTrack),
     ("my-stations", "My Stations", Screen::Stations),
@@ -184,6 +185,7 @@ fn entries<'a>(ctx: &mut Context, app: &'a App, open: &HashSet<String>) -> Vec<E
         Entry::item(Icon::User, tr("Artists"), Screen::Artists),
         Entry::item(Icon::Music, tr("Songs"), Screen::Songs),
         Entry::item(Icon::Window, tr("Local Songs"), Screen::LocalSongs),
+        Entry::item(Icon::MusicLibrary, "Manual Play", Screen::ManualPlay),
         header(SidebarSection::Downloads),
         Entry::item(Icon::Download, tr("Downloaded"), Screen::Downloaded),
         Entry::item(Icon::Plus, tr("Add Song"), Screen::ImportTrack),

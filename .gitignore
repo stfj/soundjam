@@ -7,6 +7,8 @@
 
 # local databases and caches
 session.json
+soundjam-discovery.json
+.DS_Store
 identity.json
 auth_device.json
 store_device.json

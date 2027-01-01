@@ -25,6 +25,7 @@ mod collections;
 mod connect;
 mod data_move;
 mod discord;
+mod discovery;
 mod download_groups;
 mod downloads;
 mod fonts;
@@ -374,6 +375,7 @@ pub enum Screen {
     Songs,
     /// The songs of this computer, on the account or not.
     LocalSongs,
+    ManualPlay,
     /// Persistent offline downloads, including failed and in-progress records.
     Downloaded,
     /// A downloaded playlist or album.
@@ -427,6 +429,7 @@ impl std::fmt::Debug for SignInInput {
 #[derive(Debug, Clone)]
 pub enum Message {
     Navigate(Screen),
+    Discovery(Box<discovery::Action>),
     PauseSharing(bool),
     SetDiscord(am_config::DiscordConfig),
     DiscordStatus(String, discord::Status),
@@ -1328,6 +1331,7 @@ pub(crate) struct PlaylistDownloadState {
 
 pub struct App {
     home: home::Home,
+    discovery: discovery::Discovery,
     stations: Vec<stations::StationDefinition>,
     station_create_pending: bool,
     station_native_loading: bool,
@@ -1708,6 +1712,7 @@ impl App {
         let app = Self {
             home: Default::default(),
             lastfm,
+            discovery: discovery::Discovery::load(&services.paths.data_dir),
             stations,
             station_create_pending: false,
             station_native_loading: false,
@@ -2689,6 +2694,7 @@ impl App {
             Message::OpenSettings(page, target) => return self.open_settings(Some(page), target),
             Message::ResetSettings(page) => return self.reset_settings(page),
             Message::Navigate(screen) => return self.navigate(screen),
+            Message::Discovery(action) => return self.discovery_update(*action),
             Message::PauseSharing(paused)
             | Message::LastFm(lastfm::Action::SharingPaused(paused)) => {
                 self.services.config.lock().paused_sharing = paused;
@@ -4319,6 +4325,15 @@ impl App {
                 for event in events {
                     tasks.push(self.apply_engine_event(event));
                 }
+                if !self.discovery.queue.is_empty() && self.discovery.matched.is_none() {
+                    tasks.push(self.match_next());
+                }
+                if let Some(task) = self.discovery.start_sync(false) {
+                    tasks.push(task);
+                }
+                if self.discovery.due() {
+                    tasks.push(self.discovery_update(discovery::Action::Refresh(None)));
+                }
                 tasks.extend(self.follow_lastfm());
                 tasks.push(self.poll_connect());
                 self.sync_preload_window();
@@ -5013,6 +5028,11 @@ impl App {
                     self.transport == Transport::Playing && self.video.open.is_none(),
                     self.path.caps.is_some_and(|caps| caps.exclusive),
                 );
+                if position_ms >= 1000 && self.transport == Transport::Playing {
+                    if let Some(track) = self.now.as_ref() {
+                        self.discovery.playing(track);
+                    }
+                }
                 self.lastfm_position(position_ms, duration_ms);
                 self.follow_position();
                 return self.prepare_transition();

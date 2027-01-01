@@ -60,6 +60,21 @@ Reopen **AirPlay** and click **Restore Previous Output** to leave AirPlay in Sou
 If you changed the Mac’s default output, change it back in Control Center as well.
 The app keeps your local device and bit-perfect preferences for when you switch back or relaunch.
 
+### Manual Play
+
+Open **Library → Manual Play** and subscribe to a suggested publication or enter a public HTTPS website, RSS, Atom or newsletter address. A website needs to advertise a feed. Substack homepages also work. Soundjam does not sign in to publications or read email.
+
+- Search by artist, title, genre or source. Switch between the list and **Record crate**, filter by publication, or browse **New**, **Upcoming**, **Historic**, **Starred** and **History**. Set the age for Historic in **Manual Play → Settings**.
+- Open a release to read coverage, play individual tracks, queue the album or explore the other work of credited artists. Soundjam uses your existing Apple Music connection for playback. You can browse without signing in and choose another service in Settings. External services open a direct link when available and a search otherwise.
+- Soundjam reads the most recent 50 entries per feed. It looks for Apple Music links and recognizable artist and release names in headlines and newsletter headings. Some posts may be missed or misidentified. Check the linked article or use **More → Search Soundjam** when a match is wrong.
+- **Sources** lets you rename, refresh or remove subscriptions. Removing a source keeps played and starred releases. The feed refreshes about hourly while the app runs unless you disable automatic refresh.
+
+**Data and network activity**
+
+There are no default subscriptions. After you subscribe, Soundjam contacts your chosen feeds and sends release identifiers or artist and title searches to Apple for public catalog metadata. Opening a release looks up additional credits on MusicBrainz. If that service is unavailable, the track list can still provide recording artists. Read article opens the source in your browser. Soundjam saves the index as <code>soundjam-discovery.json</code> in its data directory.
+
+Optional **Folder sync** uses a private folder you select on each Mac, for example in iCloud Drive. While Soundjam is open it exchanges subscription addresses and names, stars, played releases and removal timestamps using one readable JSON file per installation. Use a folder only you can write to. Do not add private feed URLs with secrets. Stopping sync leaves the existing files in that folder. This does not connect to the separate [Manual Play app](https://manualplay.com/) or its iCloud container.
+
 ### Bit-perfect output
 
 With **Bit-perfect** on, the app takes the sound card for itself, sets it to the rate of each song and hands it the

@@ -24,7 +24,7 @@ pub(super) const TABS: [(Icon, &str, Screen); 5] = [
 ];
 
 /// The pages behind the Library tab.
-const LIBRARY: [(Icon, &str, Screen); 11] = [
+const LIBRARY: [(Icon, &str, Screen); 12] = [
     (Icon::Layers, "Queue", Screen::Queue),
     (Icon::Folder, "Playlists", Screen::Playlists),
     (Icon::User, "Artists", Screen::Artists),
@@ -36,6 +36,7 @@ const LIBRARY: [(Icon, &str, Screen); 11] = [
     (Icon::Eye, "History", Screen::History),
     (Icon::Calendar, "Recently Added", Screen::RecentlyAdded),
     (Icon::Window, "Local Songs", Screen::LocalSongs),
+    (Icon::MusicLibrary, "Manual Play", Screen::ManualPlay),
 ];
 
 pub(super) const CARD: f32 = 156.0;
