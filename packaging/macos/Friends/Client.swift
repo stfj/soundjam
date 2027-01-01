@@ -7,10 +7,12 @@ public enum Atproto {
   static let type = "io.github.stfj.soundjam.circle"
   static let post = "io.github.stfj.soundjam.post"
   static let policy = "com.atproto.memberspace.policy"
+  // Every grant needs an explicit collection, including the host's management
+  // grant. Otherwise consent requires a published space type declaration.
   public static let scope = [
     "atproto",
     "space:\(type)?authority=*&skey=self&collection=\(post)&action=read&action=create&action=update",
-    "space:\(type)?skey=self&action=read_self&manage=create&manage=update",
+    "space:\(type)?skey=self&collection=\(post)&action=read_self&manage=create&manage=update",
   ].joined(separator: " ")
 
   static func isDID(_ id: String) -> Bool {

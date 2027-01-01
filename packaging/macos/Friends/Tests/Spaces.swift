@@ -118,6 +118,20 @@ actor TestSpace {
 
 @main struct Test {
   static func main() async throws {
+    // The authorization server will accept a bare grant initially, then fail
+    // when it tries to look up the space declaration on the consent page.
+    let scopes = Atproto.scope.split(separator: " ").map(String.init)
+    assert(scopes.count == 3 && scopes.first == "atproto")
+    for grant in scopes.dropFirst() {
+      let url = URLComponents(string: grant)
+      assert(url?.scheme == "space" && url?.path == Atproto.type)
+      let params = url?.queryItems ?? []
+      assert(params.filter { $0.name == "collection" }.compactMap(\.value) == [Atproto.post])
+      assert(params.contains(URLQueryItem(name: "skey", value: "self")))
+      if params.contains(where: { $0.name == "manage" }) {
+        assert(!params.contains(where: { $0.name == "authority" && $0.value != "self" }))
+      }
+    }
     let mock = TestSpace()
     let network = AtprotoNetwork(fetch: { r in try await mock.fetch(r) })
     func helper(_ id: String) throws -> Helper {
