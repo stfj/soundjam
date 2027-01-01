@@ -12,6 +12,9 @@ extern void am_airplay_error(uint64_t token, const char *reason);
 // A day leaves ample room for continuous playback. Year-long CAF assets can
 // spend several seconds in the parser before requesting the first samples.
 enum { Rate = 44100, Frame = 8, Chunk = 1024, History = Rate * Frame * 20 };
+// Cover ordinary gaps in network decoding and a busy AppKit thread.
+// Keep this inside the history window so backward range reads still work.
+static const double ForwardSeconds = 3.5;
 static const int64_t AudioBytes = (int64_t)Rate * Frame * 86400;
 
 static NSData *header(void) {
@@ -62,7 +65,8 @@ static NSData *header(void) {
 
 - (instancetype)init {
     if ((self = [super init])) {
-        _queue = dispatch_queue_create("dev.apple-music-rust.audio.airplay", DISPATCH_QUEUE_SERIAL);
+        _queue = dispatch_queue_create("dev.apple-music-rust.audio.airplay",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
         _pending = [NSMutableArray array];
         _prefix = header();
         _ring = [NSMutableData dataWithLength:History];
@@ -117,7 +121,7 @@ static NSData *header(void) {
     // A receiver can request seconds of audio before the first clock tick.
     // Always get past the 128 KiB parser pre-roll, even with a frozen clock.
     // Allow more requests in bursts if AVFoundation is still buffering.
-    double ahead = MIN(16.0, MAX(0.5, (now - _lastTick) * 8.0));
+    double ahead = MIN(16.0, MAX(ForwardSeconds, (now - _lastTick) * 8.0));
     int64_t limit = (int64_t)((time + ahead) * Rate) * Frame;
     // A slow item replacement can consume the entire startup budget before
     // the first range request. Give the decoder time to replenish its ring
@@ -127,9 +131,9 @@ static NSData *header(void) {
         [self serve:request limit:limit];
     }
     // AVPlayer can wait indefinitely for a live mix to finish buffering.
-    // Once it has a second of data, start the waiting item. Check again on
+    // Once the forward buffer is ready, start the waiting item. Check again on
     // the main thread so this cannot restart a paused or discarded stream.
-    if (_written >= (time + 1.0) * Rate * Frame && now - _lastTick > 0.25 &&
+    if (_written >= (time + ForwardSeconds - 0.1) * Rate * Frame && now - _lastTick > 0.25 &&
         now - _lastStartAttempt > 1.0 && _waiting) {
         _lastStartAttempt = now;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -260,7 +264,7 @@ static void prepare(void) {
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
     [asset.resourceLoader setDelegate:stream queue:stream.queue];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
-    item.preferredForwardBufferDuration = 1.0;
+    item.preferredForwardBufferDuration = ForwardSeconds;
     stream.player = player;
     [player replaceCurrentItemWithPlayerItem:item];
 }

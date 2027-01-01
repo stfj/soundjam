@@ -455,6 +455,8 @@ pub struct Deck {
     /// Frames taken from the ring, a little ahead of the ones heard when the
     /// output has another rate.
     popped: AtomicU64,
+    // Network tracks can deliver the first few packets in a burst.
+    start_bytes: usize,
     /// Something was heard of it since it was made or since the last jump.
     begun: AtomicBool,
     /// Where the song is at each moment, when it began inside a mix.
@@ -493,9 +495,18 @@ impl Deck {
         let second = quality.sample_rate as usize
             * quality.sample_kind.bytes()
             * usize::from(quality.channels.count());
-        let capacity = capacity.max(second);
         let duration = source.duration();
         let label = source.describe();
+        // For on-demand streams keep several seconds decoded ahead, including
+        // on the regular hardware output. Leave live radio and local files alone.
+        let streaming = label.starts_with("apple:") && duration.is_some();
+        let reserve = if streaming {
+            second.saturating_mul(4).min(8 * 1024 * 1024)
+        } else {
+            0
+        };
+        let capacity = capacity.max(second).max(reserve);
+        let start_bytes = if streaming { second / 2 } else { 0 };
         let ring = RingBuffer::with_capacity(capacity);
         let finished = Arc::new(AtomicBool::new(false));
         let consumed = Arc::new(AtomicU64::new(0));
@@ -566,6 +577,7 @@ impl Deck {
             finished,
             consumed,
             popped: AtomicU64::new(0),
+            start_bytes,
             begun: AtomicBool::new(false),
             path: Mutex::new(None),
             seek_request,
@@ -656,7 +668,7 @@ impl Deck {
     /// are decoded: with a part of them the song would begin, stop and go on.
     fn can_begin(&self, bytes: usize) -> bool {
         if !self.begun.load(Ordering::Relaxed) {
-            let whole = self.ring.len() >= bytes.min(self.ring.capacity());
+            let whole = self.ring.len() >= bytes.max(self.start_bytes).min(self.ring.capacity());
             let begins = whole || self.finished.load(Ordering::Acquire);
             self.begun.store(begins, Ordering::Relaxed);
         }
@@ -2664,6 +2676,7 @@ mod tests {
 
     /// Source that yields a fixed byte pattern.
     struct PatternSource {
+        streaming: bool,
         bytes: Vec<u8>,
         sent: bool,
         quality: SourceQuality,
@@ -2673,6 +2686,7 @@ mod tests {
         fn new(bytes: Vec<u8>) -> Self {
             Self {
                 bytes,
+                streaming: false,
                 sent: false,
                 quality: SourceQuality::new(
                     Codec::Pcm,
@@ -2691,7 +2705,11 @@ mod tests {
 
     impl TrackSource for PatternSource {
         fn describe(&self) -> String {
-            "pattern".into()
+            if self.streaming {
+                "apple:test".into()
+            } else {
+                "pattern".into()
+            }
         }
 
         fn quality(&self) -> SourceQuality {
@@ -2699,7 +2717,7 @@ mod tests {
         }
 
         fn duration(&self) -> Option<Duration> {
-            None
+            self.streaming.then_some(Duration::from_secs(20))
         }
 
         fn read(&mut self, out: &mut [u8]) -> Result<usize> {
@@ -2766,6 +2784,26 @@ mod tests {
         deck.ring.push(&data[8..]);
         assert_eq!(mixer.pull(&mut out, 2), 1);
         assert_eq!(whole(&out), data[6..]);
+    }
+
+    #[test]
+    fn streamed_audio_primes_and_survives_a_pause_in_decoding() {
+        let mut source = PatternSource::new(Vec::new());
+        source.streaming = true;
+        let deck = Deck::start(Box::new(source), 8192);
+        deck.join();
+        let second = 44_100 * deck.frame_bytes();
+        assert!(deck.ring.capacity() >= 4 * second);
+        deck.finished.store(false, Ordering::Release);
+        let mut buf = vec![0; second / 10];
+        deck.ring.push(&vec![1; second / 4]);
+        assert_eq!(deck.take_untouched(&mut buf), 0);
+        deck.ring.push(&vec![1; second * 3]);
+        for _ in 0..30 {
+            assert_eq!(deck.take_untouched(&mut buf), 4410);
+            assert!(buf.iter().all(|b| *b == 1));
+        }
+        deck.finished.store(true, Ordering::Release);
     }
 
     #[test]

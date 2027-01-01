@@ -387,6 +387,22 @@ impl StreamPlan {
         Ok(clear)
     }
 
+    fn queue_depth(&self, preview: bool) -> usize {
+        // Pull ahead while the connection is healthy. Live channels need
+        // low latency and bounded previews must not fetch extra segments.
+        if self.is_live() || preview {
+            1
+        } else {
+            let largest = self
+                .segments
+                .iter()
+                .filter_map(|s| s.range.map(|(n, _)| n))
+                .max()
+                .unwrap_or(8 * 1024 * 1024);
+            (24 * 1024 * 1024 / largest.max(1)).clamp(1, 4) as usize
+        }
+    }
+
     /// Whether the sound comes as it is made, so there is nowhere to seek.
     pub fn is_live(&self) -> bool {
         self.live.is_some()
@@ -434,10 +450,8 @@ impl StreamPlan {
         for (offset, segment) in prefetched.iter().enumerate() {
             self.cache_segment(start_index + offset, segment);
         }
-        // One queued segment plus the one currently being decoded is enough: Apple's
-        // segments are 7-15 seconds long, while a segment download/decrypt takes a
-        // fraction of that. Keeping the queue shallow bounds memory even for Hi-Res.
-        let (sender, receiver) = mpsc::channel(1);
+        let depth = self.queue_depth(max_bytes.is_some());
+        let (sender, receiver) = mpsc::channel(depth);
         let bytes = Arc::new(AtomicU64::new(0));
         let initial = self.init.len() as u64;
         bytes.store(initial, Ordering::Relaxed);
@@ -875,6 +889,21 @@ mod tests {
             keys.key("1", uri).await.expect("key");
         }
         assert_eq!(source.asked.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn playback_reads_ahead_but_caps_large_fragments_and_previews() {
+        let mut p = test_plan(
+            Arc::new(RamCachePolicy::new(false)),
+            Arc::new(SegmentCache::default()),
+        );
+        let p = Arc::get_mut(&mut p).unwrap();
+        assert_eq!(p.queue_depth(false), 3);
+        assert_eq!(p.queue_depth(true), 1);
+        p.segments[0].range = Some((2_000_000, None));
+        assert_eq!(p.queue_depth(false), 4);
+        p.segments[0].range = Some((26_000_000, None));
+        assert_eq!(p.queue_depth(false), 1);
     }
 
     fn test_plan(ram_cache: Arc<RamCachePolicy>, cache: Arc<SegmentCache>) -> Arc<StreamPlan> {

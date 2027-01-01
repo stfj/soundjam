@@ -9,9 +9,11 @@
 static _Atomic size_t frames;
 static _Atomic bool failed;
 
+static _Atomic bool interrupted;
 static _Atomic unsigned attempts;
 size_t am_airplay_render(uint64_t token, float *out, size_t count) {
     // Simulate startup buffering, then a decoder returning partial chunks.
+    if (interrupted) return 0;
     unsigned attempt = attempts++;
     if (attempt < 6) return 0;
     if (attempt % 7 == 0 && count > 1) count /= 2;
@@ -56,6 +58,7 @@ static bool advances(double duration) {
 // silent parser pre-roll alone is insufficient to prove playback.
 static _Atomic bool decoded;
 static _Atomic int calls;
+static _Atomic size_t tapped;
 static _Atomic float lv, rv;
 static void tap(MTAudioProcessingTapRef tap, CMItemCount count, MTAudioProcessingTapFlags flags,
                 AudioBufferList *buffers, CMItemCount *got, MTAudioProcessingTapFlags *outFlags) {
@@ -63,6 +66,7 @@ static void tap(MTAudioProcessingTapRef tap, CMItemCount count, MTAudioProcessin
     float *left = buffers->mBuffers[0].mData;
     float *right = buffers->mNumberBuffers == 1 ? left + 1 : buffers->mBuffers[1].mData;
     calls++;
+    tapped += *got;
     if (*left != 0 || *right != 0) { lv = *left; rv = *right; }
     if (fabsf(*left-0.125f)<0.001f && fabsf(*right+0.25f)<0.001f) decoded = true;
     for (unsigned i=0; i<buffers->mNumberBuffers; i++) memset(buffers->mBuffers[i].mData,0,buffers->mBuffers[i].mDataByteSize);
@@ -72,7 +76,9 @@ static BOOL observeMix(void) {
     AVAsset *asset = player.currentItem.asset;
     AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
     if (!track) return NO;
-    MTAudioProcessingTapCallbacks callbacks = { .version = kMTAudioProcessingTapCallbacksVersion_0, .process = tap };
+    MTAudioProcessingTapCallbacks callbacks = {0};
+    callbacks.version = kMTAudioProcessingTapCallbacksVersion_0;
+    callbacks.process = tap;
     MTAudioProcessingTapRef processing = NULL;
     if (MTAudioProcessingTapCreate(NULL, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &processing)) return NO;
     AVMutableAudioMixInputParameters *params = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:track];
@@ -102,6 +108,18 @@ int main(void) {
         am_airplay_start(1);
         // Cross the end of the circular buffer and drain any startup lookahead.
         if (!advances(20.0) || frames * Frame < History) return 4;
+        // An ordinary decoder or network pause should not stop the clock.
+        // Test after the initial pre-roll has drained, in steady state.
+        double start = CMTimeGetSeconds(player.currentTime);
+        NSLog(@"Steady state lead %.3fs", (double)frames / Rate - start);
+        size_t rendered = tapped;
+        interrupted = true;
+        waitFor(1.35);
+        interrupted = false;
+        double elapsed = CMTimeGetSeconds(player.currentTime) - start;
+        NSLog(@"Clock advanced %.3fs during 1.35s decoder pause", elapsed);
+        NSLog(@"Tap delivered %.3fs", (double)(tapped - rendered) / Rate);
+        if (!isfinite(elapsed) || elapsed < 1.20 || tapped - rendered < Rate * 1.10) return 9;
         for (int i = 0; i < 3; i++) {
             AVPlayerItem *old = player.currentItem;
             am_airplay_discard(1, true);
