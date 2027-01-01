@@ -115,6 +115,8 @@ pub struct Following {
     pub library: Library,
     pub unread: usize,
     pub order: Vec<String>,
+    /// The most recent release known of each artist, by their ids.
+    latest: BTreeMap<String, String>,
     pub tab: Tab,
     pub query: String,
     pub matches: Option<Vec<Item>>,
@@ -158,6 +160,37 @@ impl Following {
         self.order = items.keys().cloned().collect();
         self.order
             .sort_by_key(|id| std::cmp::Reverse(items[id].release.date));
+        self.latest.clear();
+        // From the oldest to the most recent, so the last one written stays.
+        for id in self.order.iter().rev() {
+            for artist in &items[id].artists {
+                self.latest.insert(artist.clone(), id.clone());
+            }
+        }
+    }
+
+    /// The artists followed with the last release known of each: those with
+    /// the most recent one first, then those without any, by name.
+    pub fn roster(&self) -> Vec<(&str, &Artist, Option<&Notice>)> {
+        let mut roster: Vec<_> = self
+            .library
+            .artists
+            .iter()
+            .map(|(id, artist)| {
+                let last = self
+                    .latest
+                    .get(id)
+                    .and_then(|release| self.library.notices.get(release));
+                (id.as_str(), artist, last)
+            })
+            .collect();
+        roster.sort_by(|a, b| {
+            let date = |entry: &(&str, &Artist, Option<&Notice>)| entry.2.map(|n| n.release.date);
+            date(b)
+                .cmp(&date(a))
+                .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+        });
+        roster
     }
 
     fn save(&mut self) {
@@ -431,6 +464,34 @@ pub(crate) mod tests {
         assert!(l.merge("12", records.clone(), date(11)));
         assert!(l.notices["4"].unread);
         assert!(!l.merge("12", records, date(11)));
+    }
+
+    #[test]
+    fn the_roster_starts_with_the_artists_who_released_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = sample(dir.path());
+        for (id, name) in [("13", "Zebra"), ("14", "alder"), ("15", "Birch")] {
+            let artist = Artist {
+                name: name.into(),
+                ..artist()
+            };
+            f.library.artists.insert(id.into(), artist);
+        }
+        // Zebra released after Studio Aurora; the two others have nothing yet.
+        f.library
+            .merge("13", vec![release("40", "Stripes", 14)], date(14));
+        f.index();
+        let roster = f.roster();
+        let names: Vec<_> = roster.iter().map(|entry| entry.1.name.as_str()).collect();
+        assert_eq!(names, ["Zebra", "Studio Aurora", "alder", "Birch"]);
+        let last: Vec<_> = roster
+            .iter()
+            .map(|entry| entry.2.map(|n| n.release.title.as_str()))
+            .collect();
+        assert_eq!(
+            last,
+            [Some("Stripes"), Some("Northern Lines – EP"), None, None]
+        );
     }
 
     #[test]

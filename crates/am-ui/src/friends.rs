@@ -1,5 +1,6 @@
 //! Friends is a private listening inbox. Only the group identity and read
 //! markers live on disk. Each writer owns their posts in the same AT space.
+mod art;
 mod bridge;
 mod playback;
 mod share;
@@ -278,6 +279,8 @@ pub struct Friends {
     pub comments: BTreeMap<String, Vec<String>>,
     pub unread: BTreeSet<String>,
     pub tracks: Vec<Track>,
+    /// The covers asked for, by thread: `None` until one is found.
+    covers: BTreeMap<String, Option<am_core::Artwork>>,
     pub matching: bool,
     match_id: u64,
     cancel_match: Option<oneshot::Sender<()>>,
@@ -308,6 +311,9 @@ pub enum Action {
     Save,
     Search(String),
     Open(Kind, String),
+    /// A share has come into view: find its cover.
+    Cover(String),
+    Covered(String, Option<am_core::Artwork>),
 }
 fn msg(action: Action) -> Message {
     Message::Friends(Box::new(action))
@@ -779,6 +785,10 @@ impl App {
                 })
             }
             Action::Listen(play) => return self.listen_shared(play),
+            Action::Cover(thread) => return self.find_cover(thread),
+            Action::Covered(thread, cover) => {
+                f.covers.insert(thread, cover);
+            }
             Action::Matched(epoch, play, tracks) => {
                 if epoch != f.match_id {
                     return Task::none();

@@ -131,10 +131,11 @@ Soundjam stores catalog artist IDs, release metadata and unread status in
 of Apple Music favorites and the private Bluesky group.
 
 Soundjam checks the Apple Music catalog on launch and hourly while running.
-**Check Now** starts a manual refresh. The first check treats music already
-out when you follow an artist as read. Alerts cover dated albums, EPs and
-singles from the artist’s own release lists. Collaborations with the same
-catalog album ID appear once. Opening a release marks it read.
+The refresh button at the top of the page starts a manual check. The first
+check treats music already out when you follow an artist as read. Alerts cover
+dated albums, EPs and singles from the artist’s own release lists.
+Collaborations with the same catalog album ID appear once. Opening a release
+marks it read.
 
 Run `cargo test -p am-ui --lib following::` for local fixtures. On a machine
 with a GPU, `cargo test -p am-ui --lib following_preview -- --ignored` checks

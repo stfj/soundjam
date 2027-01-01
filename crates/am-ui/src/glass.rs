@@ -147,6 +147,7 @@ mod shell;
 mod side_buttons;
 mod sidebar_icons;
 mod smart_playlists;
+mod social;
 mod song_click;
 mod song_order;
 mod sound;

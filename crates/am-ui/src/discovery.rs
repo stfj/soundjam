@@ -1,7 +1,9 @@
 //! Music Blogs: a local index of releases mentioned by music publications.
 pub(crate) mod catalog;
 pub(crate) mod feeds;
+mod front;
 mod sync;
+pub use front::Front;
 
 use crate::{App, Message, Task};
 use catalog::{Album, Credit, Notes, Song};
@@ -324,6 +326,10 @@ impl Discovery {
             .map_or(url, |s| &s.name)
     }
     pub fn list(&self) -> Vec<&Record> {
+        self.listed(self.filter)
+    }
+    /// The releases of `filter`, within the source and the words searched for.
+    fn listed(&self, filter: Filter) -> Vec<&Record> {
         let query = self.query.trim().to_lowercase();
         let today = Local::now().date_naive();
         let mut records: Vec<_> = self
@@ -334,7 +340,7 @@ impl Discovery {
                 if r.mentions.is_empty() && !r.starred && r.played == 0 {
                     return false;
                 }
-                let included = match self.filter {
+                let included = match filter {
                     Filter::All => true,
                     Filter::Starred => r.starred,
                     Filter::History => r.played > 0,
@@ -356,7 +362,7 @@ impl Discovery {
                         }))
             })
             .collect();
-        records.sort_by(|a, b| match self.filter {
+        records.sort_by(|a, b| match filter {
             Filter::History => b.played.cmp(&a.played),
             Filter::Upcoming => a.date.cmp(&b.date),
             _ => b.published().cmp(&a.published()),
