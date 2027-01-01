@@ -1671,21 +1671,7 @@ fn control_loop(
                     });
                 }
             }
-            Ok(Command::Play) => {
-                if ctl.is_exclusive() && ctl.sink.is_none() {
-                    let deck = ctl.mixer.lock().a.clone();
-                    if let Some(deck) = deck {
-                        ensure_sink(&mut ctl, &deck.quality, &events);
-                        if ctl.sink.is_none() {
-                            // The reason was already told.
-                            continue;
-                        }
-                        let path = ctl.path_of(&deck.origin, &deck.quality, false);
-                        let _ = events.send(Event::PathChanged(path));
-                    }
-                }
-                go_on(&mut ctl, &events);
-            }
+            Ok(Command::Play) => go_on(&mut ctl, &events),
             Ok(Command::Pause) => pause(&mut ctl, &events),
             Ok(Command::PauseNow) => {
                 end_pause(&mut ctl);
@@ -2195,12 +2181,25 @@ fn announce(
 }
 
 fn report_position(ctl: &mut Control, events: &Sender<Event>) {
-    let error = ctl.sink.as_ref().and_then(|sink| sink.last_error());
-    if error.is_some() && error != ctl.last_sink_error {
-        let _ = events.send(Event::OutputFailed(error.clone().unwrap_or_default()));
-        ctl.last_sink_error = error;
-    }
     let over = ctl.mixer.lock().heard().is_none_or(|deck| deck.is_over());
+    let error = ctl.sink.as_ref().and_then(|sink| sink.last_error());
+    if let Some(reason) = error.filter(|e| Some(e) != ctl.last_sink_error.as_ref()) {
+        #[cfg(target_os = "macos")]
+        if am_output::airplay::is_route(ctl.config.device.as_deref()) {
+            // OutputFailed makes the UI stop and unload the song. Retire
+            // just the feed so Play can open another at the same frame.
+            end_pause(ctl);
+            ctl.sink = None;
+            ctl.sink_format = None;
+            if !over {
+                set_transport(ctl, Transport::Paused, events);
+            }
+            let _ = events.send(Event::Error(reason));
+            return;
+        }
+        let _ = events.send(Event::OutputFailed(reason.clone()));
+        ctl.last_sink_error = Some(reason);
+    }
     if !over {
         ctl.idle = None;
     } else if ctl.is_exclusive() && ctl.sink.is_some() {
@@ -2305,6 +2304,20 @@ fn frames_of(mixer: &Mixer, millis: u64) -> u64 {
 
 /// Plays from the pause, or from the middle of the fade to it.
 fn go_on(ctl: &mut Control, events: &Sender<Event>) {
+    // Exclusive output is released on pause. AirPlay also needs a fresh
+    // stream after a receiver interruption, even on the same route.
+    if ctl.sink.is_none() {
+        let deck = ctl.mixer.lock().a.clone();
+        if let Some(deck) = deck {
+            ensure_sink(ctl, &deck.quality, events);
+            if ctl.sink.is_none() {
+                // The reason was already told.
+                return;
+            }
+            let path = ctl.path_of(&deck.origin, &deck.quality, false);
+            let _ = events.send(Event::PathChanged(path));
+        }
+    }
     let fading = ctl.pausing.take().is_some();
     if fading || ctl.transport == Transport::Paused {
         let mut m = ctl.mixer.lock();
@@ -3500,8 +3513,8 @@ mod tests {
         assert_eq!(ctl.transport, Transport::Paused);
     }
 
-    /// An output that only tells whether it runs.
-    struct Still(Arc<std::sync::atomic::AtomicBool>);
+    /// An output with a running flag and an optional simulated failure.
+    struct Still(Arc<std::sync::atomic::AtomicBool>, Option<&'static str>);
 
     impl AudioSink for Still {
         fn format(&self) -> DeviceFormat {
@@ -3538,6 +3551,9 @@ mod tests {
         fn describe(&self) -> String {
             "still".into()
         }
+        fn last_error(&self) -> Option<String> {
+            self.1.map(String::from)
+        }
     }
 
     /// Plays a second of sound into [`Still`].
@@ -3546,8 +3562,53 @@ mod tests {
         ctl.next = None;
         ctl.mixer.lock().b = None;
         let runs = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        ctl.sink = Some(Box::new(Still(runs.clone())));
+        ctl.sink = Some(Box::new(Still(runs.clone(), None)));
         (ctl, runs)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stalled_airplay_pauses_and_reopens_at_the_same_frame() {
+        let (events, seen) = std::sync::mpsc::channel();
+        let (mut ctl, runs) = playing();
+        ctl.config.device = Some(am_output::airplay::KEY.into());
+        ctl.config.mode = OpenMode::Shared;
+        ctl.device = resolve_device(&ctl.config);
+        assert_eq!(ctl.device.as_ref().unwrap().key, am_output::airplay::KEY);
+        let deck = ctl.mixer.lock().a.clone().unwrap();
+        hear(&ctl, 22_050);
+        let at = deck.position_frames();
+        assert_eq!(at, 22_050);
+        ctl.sink = Some(Box::new(Still(runs.clone(), Some("receiver stalled"))));
+        report_position(&mut ctl, &events);
+        assert_eq!(
+            seen.try_recv(),
+            Ok(Event::TransportChanged(Transport::Paused))
+        );
+        assert_eq!(seen.try_recv(), Ok(Event::Error("receiver stalled".into())));
+        assert!(seen.try_recv().is_err());
+        assert!(!runs.load(Ordering::Relaxed) && ctl.sink.is_none());
+        assert_eq!(deck.position_frames(), at);
+
+        go_on(&mut ctl, &events);
+        assert!(ctl.sink.as_ref().unwrap().is_running());
+        assert_eq!(ctl.transport, Transport::Playing);
+        assert_eq!(deck.position_frames(), at);
+        hear(&ctl, 100);
+        assert_eq!(deck.position_frames(), at + 100);
+    }
+
+    #[test]
+    fn a_hardware_output_failure_is_still_reported_once() {
+        let (events, seen) = std::sync::mpsc::channel();
+        let (mut ctl, runs) = playing();
+        ctl.sink = Some(Box::new(Still(runs, Some("device gone"))));
+        report_position(&mut ctl, &events);
+        report_position(&mut ctl, &events);
+        let failures = seen
+            .try_iter()
+            .filter(|event| matches!(event, Event::OutputFailed(_)));
+        assert_eq!(failures.count(), 1);
     }
 
     /// The largest step from one frame to the next, from `last` on.

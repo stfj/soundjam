@@ -147,7 +147,7 @@ static NSData *header(void) {
         });
     }
     if (NSProcessInfo.processInfo.systemUptime - _lastProgress > 20) {
-        am_airplay_error(_token, "The receiver stalled. Reopen AirPlay and choose the speaker again.");
+        am_airplay_error(_token, "The receiver stalled. Choose a speaker and press Play to resume.");
         _token = 0;
     }
 }
