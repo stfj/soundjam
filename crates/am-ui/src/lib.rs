@@ -67,6 +67,7 @@ mod sign_in_error;
 mod smart_playlists;
 mod song_sound;
 mod song_tone;
+mod spotify;
 mod stations;
 mod sync_refusals;
 mod system_theme;
@@ -92,6 +93,7 @@ pub use session::SidebarSection;
 pub use session::{HistoryLimit, HistoryMode};
 pub use settings::{Listening, ListeningReport, Storage};
 
+pub use spotify::clear_spotify_session;
 pub use task::Task;
 pub use update::{clean_up as clean_up_update, take_restart, UpdateMessage};
 
@@ -436,6 +438,7 @@ pub enum Message {
     Navigate(Screen),
     Discovery(Box<discovery::Action>),
     Friends(Box<friends::Action>),
+    Spotify(Box<spotify::Action>),
     Following(following::Action),
     PlaylistAssistant(Box<playlist_assistant::Action>),
     PauseSharing(bool),
@@ -1342,6 +1345,7 @@ pub struct App {
     home: home::Home,
     discovery: discovery::Discovery,
     friends: friends::Friends,
+    spotify: spotify::Spotify,
     following: following::Following,
     stations: Vec<stations::StationDefinition>,
     station_create_pending: bool,
@@ -1721,11 +1725,13 @@ impl App {
         let downloads = services.catalog.downloads(services.paths.downloads_dir());
         let mut lastfm = lastfm::LastFm::load(&services.paths.data_dir);
         lastfm.set_sharing_paused(config.paused_sharing);
-        let app = Self {
+        let has_apple = services.session.path().exists() || services.apple.read().is_some();
+        let mut app = Self {
             home: Default::default(),
             lastfm,
             discovery: discovery::Discovery::load(&services.paths.data_dir),
             friends: friends::Friends::load(&services.paths.data_dir),
+            spotify: spotify::Spotify::load(&services.paths.data_dir, has_apple),
             following: following::Following::load(&services.paths.data_dir),
             stations,
             station_create_pending: false,
@@ -1946,6 +1952,10 @@ impl App {
             saved_config: config,
             preferences: Default::default(),
         };
+        if app.spotify.connected() {
+            let task = app.spotify.start();
+            return (app, task);
+        }
         let saved = app.load_song_sound();
         (
             app,
@@ -2685,6 +2695,34 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.spotify.connected() {
+            use spotify::{Action, Command};
+            // Global media keys and stale playback tasks must not restart a
+            // previously opened Apple or local queue behind Spotify.
+            let command = match message {
+                Message::Play => Command::Resume,
+                Message::TogglePlay if self.spotify.player.playing => Command::Pause,
+                Message::TogglePlay => Command::Resume,
+                Message::Pause => Command::Pause,
+                Message::Next => Command::Next,
+                Message::Previous => Command::Previous,
+                Message::Spotify(action) => return self.update_spotify(*action),
+                Message::Tick
+                | Message::WindowResized(..)
+                | Message::Update(_)
+                | Message::OpenLink(_)
+                | Message::PrefetchArtworks(_)
+                | Message::ArtworkLoaded { .. }
+                | Message::ArtworksLoaded(_)
+                | Message::ArtworksEvicted(_) => return self.update_inner(message),
+                _ => return Task::none(),
+            };
+            return self.update_spotify(Action::Control(command));
+        }
+        self.update_inner(message)
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         if self.goes_to_remote(&message) {
             return Task::none();
         }
@@ -2728,6 +2766,7 @@ impl App {
             Message::Navigate(screen) => return self.navigate(screen),
             Message::Discovery(action) => return self.discovery_update(*action),
             Message::Friends(action) => return self.update_friends(*action),
+            Message::Spotify(action) => return self.update_spotify(*action),
             Message::Following(action) => return self.update_following(action),
             Message::PlaylistAssistant(action) => return self.update_assistant(*action),
             Message::PauseSharing(paused)
@@ -4356,6 +4395,9 @@ impl App {
                     }
                     drained
                 };
+                if self.spotify.connected() {
+                    return self.spotify.poll();
+                }
                 let mut tasks = Vec::new();
                 for event in events {
                     tasks.push(self.apply_engine_event(event));
@@ -5549,6 +5591,24 @@ async fn download_artwork(
     // The cover of a local track.
     if let Some(path) = url.strip_prefix("file:") {
         let bytes = tokio::fs::read(path).await.unwrap_or_default();
+        return (cache_key, bytes);
+    }
+    // Spotify covers are for the current session only.
+    if spotify::cover_url(&url) {
+        let bytes = tokio::time::timeout(ARTWORK_DOWNLOAD_TIMEOUT, async {
+            client
+                .get(&url)
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .map(|bytes| bytes.to_vec())
+        .unwrap_or_default();
         return (cache_key, bytes);
     }
     if let Some(bytes) = artwork_disk::read(&dir, &cache_key).await {

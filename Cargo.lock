@@ -556,6 +556,7 @@ dependencies = [
  "am-output",
  "am-platform",
  "arboard",
+ "base64 0.22.1",
  "block2 0.6.2",
  "chrono",
  "dom_query",

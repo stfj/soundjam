@@ -1,6 +1,6 @@
 //! The first screens of someone who is not signed in, after the setup of an
 //! iPhone: a greeting written by hand in many languages, dragged up with the
-//! mouse, then the choice of the language and the sign-in to Apple.
+//! mouse, then the language, appearance and music service.
 
 use rust_glass::accessibility::Role;
 use rust_glass::context::{Cursor, HostCommand};
@@ -51,6 +51,7 @@ enum Step {
     Language,
     /// Light or dark.
     Theme,
+    Service,
     Account,
 }
 
@@ -139,6 +140,20 @@ impl Welcome {
     /// The wallpaper is made again at the next frame that shows it.
     pub(super) fn forget_images(&mut self) {
         self.wallpaper = None;
+    }
+
+    pub(super) fn service_picker(&mut self) {
+        self.password.zeroize();
+        self.code.zeroize();
+        self.token.zeroize();
+        *self = Self {
+            wanted: true,
+            let_in: true,
+            step: Step::Service,
+            language: self.language,
+            wallpaper: self.wallpaper,
+            ..Default::default()
+        };
     }
 
     fn texts(&self) -> &'static Language {
@@ -474,15 +489,16 @@ impl GlassApp {
         let current = match self.welcome.step {
             Step::Greeting | Step::Language => 0,
             Step::Theme => 1,
-            Step::Account if asks_code || self.welcome.web => 3,
-            Step::Account => 2,
+            Step::Service => 2,
+            Step::Account if asks_code || self.welcome.web => 4,
+            Step::Account => 3,
         };
         let position = ui.ctx.animate(
             Id::new("welcome-page"),
             current as f32,
             Tuning::new(0.5, 1.0),
         );
-        for page in 0..4 {
+        for page in 0..5 {
             let away = page as f32 - position;
             if away <= -0.998 || away >= 0.998 {
                 continue;
@@ -501,11 +517,12 @@ impl GlassApp {
             ui.in_rect(id.0, place, |ui| match page {
                 0 => self.draw_languages(ui, place, active),
                 1 => self.draw_theme(ui, app, place, active),
-                2 if app.library_link == LibraryLink::AuthorizationRequired => {
+                2 => self.draw_services(ui, place, active),
+                3 if app.library_link == LibraryLink::AuthorizationRequired => {
                     self.draw_authorization(ui, app, place, active);
                 }
-                2 if self.welcome.asks_sign_in => self.draw_sign_in(ui, app, place, active),
-                2 => self.draw_unreachable(ui, app, place, active),
+                3 if self.welcome.asks_sign_in => self.draw_sign_in(ui, app, place, active),
+                3 => self.draw_unreachable(ui, app, place, active),
                 _ if self.welcome.web => self.draw_web(ui, app, place, active),
                 _ => self.draw_code(ui, app, place, active),
             });
@@ -790,6 +807,9 @@ impl GlassApp {
             sign_in = text_button(ui, texts.sign_in_again, 16.0);
             ui.space(8.0);
             web = text_button(ui, texts.web_offer, 15.0);
+            if text_button(ui, "Spotify", 16.0) && active && !busy {
+                self.send(crate::spotify::Action::Choose.message());
+            }
             ui.space(20.0);
         });
         if !active || busy {
@@ -805,6 +825,52 @@ impl GlassApp {
             self.send(Message::RetryLibraryLink);
             ui.ctx.request_repaint();
         }
+    }
+
+    fn draw_services(&mut self, ui: &mut Ui, area: Rect, active: bool) {
+        let mut apple = false;
+        let mut spotify = false;
+        column(ui, area, "welcome-service", COLUMN, |ui| {
+            ui.space(((area.height() - 440.0) * 0.42).max(8.0));
+            let badge = ui.allocate(vec2(ui.available_width(), 88.0));
+            logo::icon(ui, badge.center(), 84.0, 1.0);
+            ui.space(22.0);
+            paragraph(
+                ui,
+                self.welcome.texts().service_title,
+                28.0,
+                Weight::Bold,
+                look::text(),
+            );
+            ui.space(10.0);
+            paragraph(
+                ui,
+                self.welcome.texts().service_hint,
+                16.0,
+                Weight::Regular,
+                look::secondary(),
+            );
+            ui.space(30.0);
+            apple = proceed_button(ui, "Apple Music", true, false);
+            ui.space(12.0);
+            spotify = proceed_button(ui, "Spotify", true, false);
+            ui.space(24.0);
+        });
+        let back = self.back_button(ui, area);
+        if !active {
+            return;
+        }
+        if apple {
+            self.welcome.step = Step::Account;
+        } else if spotify {
+            self.send(crate::spotify::Action::Choose.message());
+        } else if back {
+            self.welcome.step = Step::Theme;
+        } else {
+            return;
+        }
+        ui.ctx.set_focus(None);
+        ui.ctx.request_repaint();
     }
 
     fn draw_sign_in(&mut self, ui: &mut Ui, app: &App, area: Rect, active: bool) {
@@ -868,6 +934,9 @@ impl GlassApp {
             if trouble {
                 web = text_button(ui, texts.web_offer, 15.0);
             }
+            if signed_in && text_button(ui, "Spotify", 16.0) && active && !busy {
+                self.send(crate::spotify::Action::Choose.message());
+            }
             if text_button(ui, texts.help, 15.0) {
                 ui.ctx
                     .host_commands
@@ -910,7 +979,8 @@ impl GlassApp {
                 // Back to the account there was: maybe it answers now.
                 self.send(Message::RetryLibraryLink);
             } else {
-                self.welcome.step = Step::Theme;
+                self.send(Message::LoginCancelled);
+                self.welcome.service_picker();
             }
             ui.ctx.set_focus(None);
         }
@@ -957,7 +1027,7 @@ impl GlassApp {
         // A choice reached with Tab takes the Enter for itself.
         let entered = chosen.is_none() && ui.ctx.input.take_key(Key::Enter);
         if proceed || entered {
-            self.welcome.step = Step::Account;
+            self.welcome.step = Step::Service;
             ui.ctx.set_focus(None);
             ui.ctx.request_repaint();
         } else if back {

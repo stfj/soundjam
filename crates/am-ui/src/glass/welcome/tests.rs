@@ -52,7 +52,9 @@ impl Stage {
                 Message::LoginCodeSubmit => sent.push("code".to_string()),
                 Message::LoginSendSms => sent.push("sms".to_string()),
                 Message::ConnectWeb(_) => sent.push("web".to_string()),
-                Message::SetLanguage(_)
+                Message::Spotify(_)
+                | Message::TogglePlay
+                | Message::SetLanguage(_)
                 | Message::LoginEmailChanged(_)
                 | Message::LoginPasswordChanged(_)
                 | Message::LoginCodeChanged(_)
@@ -204,6 +206,72 @@ async fn the_greeting_opens_only_when_dragged_far_enough() {
 
 #[tokio::test]
 #[ignore = "requires a GPU"]
+async fn spotify_compact_layout() {
+    let mut stage = Stage::new(390, 600, 1.0).await;
+    stage.app.app.lock().dark = true;
+    stage.wait(0.2);
+    stage.app.welcome.step = Step::Service;
+    stage.wait(1.);
+    stage.click("Spotify");
+    stage.wait(0.2);
+    stage.save("spotify-small-setup");
+    let dir = tempfile::tempdir().unwrap();
+    stage.app.app.lock().spotify = crate::spotify::Spotify::fixture(dir.path());
+    stage.wait(0.2);
+    stage.save("spotify-small-player");
+    stage.step(&[Event::Key(Key::Space)]);
+    assert!(stage.app.app.lock().spotify.controlling);
+    stage.click("Albums");
+    stage.wait(0.2);
+    assert_eq!(
+        stage.app.app.lock().spotify.page.view,
+        crate::spotify::View::Albums
+    );
+    stage.finish();
+}
+
+#[tokio::test]
+#[ignore = "requires a GPU"]
+async fn spotify_starts_without_an_apple_account_and_can_go_back() {
+    let mut stage = Stage::new(980, 740, 1.0).await;
+    stage.wait(0.2);
+    stage.app.welcome.step = Step::Service;
+    stage.wait(1.2);
+    stage.save("spotify-picker");
+    stage.click("Spotify");
+    stage.wait(0.4);
+    assert!(stage.app.app.lock().spotify.visible);
+    stage.save("spotify-setup");
+    stage.click("Continue in Browser");
+    assert!(stage.app.app.lock().spotify.error.is_some());
+    assert!(!stage.app.app.lock().spotify.authorizing());
+    stage.click("Back");
+    stage.wait(0.4);
+    assert!(!stage.app.app.lock().spotify.visible);
+    assert_eq!(stage.app.welcome.step, Step::Service);
+    assert!(stage.app.app.lock().services.apple.read().is_none());
+    let dir = tempfile::tempdir().unwrap();
+    stage.app.app.lock().spotify = crate::spotify::Spotify::fixture(dir.path());
+    stage.wait(0.5);
+    stage.save("spotify-player");
+    stage.click("Search");
+    stage.wait(0.2);
+    assert!(matches!(
+        stage.app.app.lock().spotify.page.view,
+        crate::spotify::View::Search(..)
+    ));
+    stage.save("spotify-search");
+    stage.click("Sign Out");
+    stage.wait(0.3);
+    stage.click("Sign Out");
+    stage.wait(0.5);
+    assert!(!stage.app.app.lock().spotify.visible);
+    assert_eq!(stage.app.welcome.step, Step::Service);
+    stage.finish();
+}
+
+#[tokio::test]
+#[ignore = "requires a GPU"]
 async fn a_language_leads_to_the_sign_in_and_its_code() {
     let mut stage = Stage::new(1200, 800, 1.0).await;
     stage.wait(0.2);
@@ -224,6 +292,9 @@ async fn a_language_leads_to_the_sign_in_and_its_code() {
     let config = stage.app.app.lock().config();
     assert!(!config.ui.follow_system_theme && !config.ui.dark);
     stage.step(&[Event::Key(Key::Enter)]);
+    stage.wait(1.2);
+    assert_eq!(stage.app.welcome.step, Step::Service);
+    stage.click("Apple Music");
     stage.wait(1.2);
     assert_eq!(stage.app.welcome.step, Step::Account);
     let language = stage.app.app.lock().config().apple_music.language;
@@ -477,6 +548,9 @@ async fn render_welcome_previews() {
         stage.step(&[Event::Key(Key::Enter)]);
         stage.wait(0.12);
         stage.save(&format!("{name}-6-turning"));
+        stage.wait(1.2);
+        stage.save(&format!("{name}-service"));
+        stage.click("Apple Music");
         stage.wait(1.2);
         stage.save(&format!("{name}-7-email"));
         stage.app.welcome.email = "name@example.com".into();

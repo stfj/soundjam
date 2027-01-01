@@ -233,7 +233,8 @@ fn run() -> Result<()> {
     let session_store = am_applemusic::SessionStore::new(paths.data_dir.join("session.json"));
     if args.iter().any(|a| a == "--logout") {
         session_store.clear().context("removing the session")?;
-        println!("session removed: {}", session_store.path().display());
+        am_ui::clear_spotify_session(&paths.data_dir).map_err(anyhow::Error::msg)?;
+        println!("Saved music service sessions removed.");
         return Ok(());
     }
     session_store.seal().context(
@@ -1164,8 +1165,8 @@ OPTIONS:
     --login             sign in with a web cookie using a hidden prompt
     --cookie-file <f>   cookies.txt file in Netscape format
     --login-password    sign in with email and password (two-factor needed)
-    --whoami            check the saved session
-    --logout            delete the saved session
+    --whoami            check the saved Apple Music session
+    --logout            delete the saved Apple Music and Spotify sessions
     --devices           list the audio outputs with the formats they declare
     --scan <text>       show the real quality of the first results
     --search <text>     search the catalogue with the saved session

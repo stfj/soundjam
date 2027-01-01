@@ -151,6 +151,7 @@ mod social;
 mod song_click;
 mod song_order;
 mod sound;
+mod spotify;
 mod tray;
 mod video;
 mod welcome;
@@ -534,6 +535,7 @@ struct GlassApp {
     properties: Option<properties::PropertiesWindow>,
     /// What is shown in place of the app while nobody is signed in.
     welcome: welcome::Welcome,
+    spotify_form: spotify::Form,
     /// Apple's page to sign in on, while it is open.
     web_signin: Option<welcome::web::SignInView>,
 }
@@ -2067,7 +2069,9 @@ impl AppTrait for GlassApp {
             ctx.input.modifiers.command && ctx.input.take_key(rust_glass::input::Key::Char('v'));
         let playing = app.transport == am_audio::Transport::Playing;
         widgets::follow_music(ctx, playing.then(|| app.services.engine.levels()));
-        self.prepare_pictures(&app);
+        if !app.spotify.visible {
+            self.prepare_pictures(&app);
+        }
         self.sync_nav(&app.screen);
         let width = ctx.screen.width();
         let height = ctx.screen.height();
@@ -2090,7 +2094,11 @@ impl AppTrait for GlassApp {
         let mut metrics = Metrics::new(width - dock.reserved, height);
         metrics.grid_width = (metrics.content_width + dock.reserved - dock.grid).max(0.0);
         ctx.theme.dark = app.dark;
-        self.draw_glow(ctx, &app);
+        if app.spotify.visible {
+            crate::song_tone::set(Color::WHITE, 0.0, app.dark);
+        } else {
+            self.draw_glow(ctx, &app);
+        }
         ctx.theme.accent = crate::song_tone::fill(colors::SYSTEM_BLUE);
         ctx.theme.title_size = typography::TITLE_LARGE;
         ctx.theme.body_size = typography::BODY;
@@ -2107,6 +2115,19 @@ impl AppTrait for GlassApp {
         });
         ctx.clear_color = colors::canvas(app.dark);
 
+        if app.spotify.visible {
+            self.draw_spotify(ctx, &app);
+            self.follow_fullscreen(ctx, None);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            self.handle_window_input(ctx, 0.0);
+            self.draw_window_buttons(ctx, app.dark);
+            let (left, right) = shell::title_insets(self.window_buttons);
+            chrome::set_title_bar_insets(left, right);
+            if app.spotify.connected() {
+                self.draw_update(ctx, &app);
+            }
+            return;
+        }
         if self.draw_mini(ctx, &app) {
             self.follow_fullscreen(ctx, None);
             chrome::set_title_bar_insets(0.0, 0.0);
@@ -2414,6 +2435,7 @@ pub fn run(services: Arc<Services>, link: Option<String>) -> Result<(), String> 
             track_deletion: None,
             properties: None,
             welcome: Default::default(),
+            spotify_form: Default::default(),
             web_signin: None,
             video: Default::default(),
             sound: Default::default(),
@@ -2606,6 +2628,7 @@ pub fn run_android_ui(session: &AndroidSession, link: Option<String>) -> Result<
             track_deletion: None,
             properties: None,
             welcome: Default::default(),
+            spotify_form: Default::default(),
             web_signin: None,
             video: Default::default(),
             sound: Default::default(),
@@ -2977,6 +3000,7 @@ pub(crate) mod preview_tests {
             track_deletion: None,
             properties: None,
             welcome: welcome::Welcome::dismissed(),
+            spotify_form: Default::default(),
             web_signin: None,
         }
     }
@@ -4641,6 +4665,7 @@ pub(crate) mod preview_tests {
             track_deletion: None,
             properties: None,
             welcome: welcome::Welcome::dismissed(),
+            spotify_form: Default::default(),
             web_signin: None,
         };
         let mut headless = Headless::new(1440, 1300, 1.0).expect("GPU headless renderer");

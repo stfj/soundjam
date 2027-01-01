@@ -19,6 +19,7 @@ music.apple.com_cookies.txt
 app.log
 lastfm.dat
 lastfm.off
+spotify.dat
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

@@ -125,6 +125,16 @@ impl GlassApp {
                     self.send(Message::LoadPlaylists);
                 }
             });
+            group(ui, "Music Service", |ui| {
+                if button(
+                    ui,
+                    "Spotify",
+                    "Use Spotify Connect instead of Apple Music.",
+                    "Switch…",
+                ) {
+                    self.send(crate::spotify::Action::Choose.message());
+                }
+            });
             group(ui, "Apple", |ui| {
                 let text = tr("Plan, renewal and payments, on Apple’s website.");
                 if button(ui, tr("Subscription"), text, tr("Manage")) {
