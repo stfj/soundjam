@@ -14,7 +14,9 @@ APP="$WORK/Soundjam.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$WORK/icon.iconset" "$ROOT/dist"
 install -m755 "$PROGRAM" "$APP/Contents/MacOS/Soundjam"
 
-ICON="$ROOT/crates/am-ui/assets/soundjam.png"
+ICON="$WORK/Soundjam.png"
+xcrun clang -fobjc-arc -framework AppKit "$ROOT/scripts/macos-icon.m" -o "$WORK/macos-icon"
+"$WORK/macos-icon" "$ROOT/crates/am-ui/assets/soundjam.png" "$ICON"
 for size in 16 32 128 256 512; do
   for scale in 1 2; do
     pixels=$((size * scale))
