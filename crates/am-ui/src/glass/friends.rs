@@ -55,6 +55,22 @@ fn summary(m: &Music) -> String {
     }
     label
 }
+
+/// The music title is the headline only when the sender left no note.
+fn share_title_style(
+    p: social::Palette,
+    with_note: bool,
+    size: f32,
+    headline: Weight,
+) -> (TextStyle, Color) {
+    let style = TextStyle::new(size);
+    if with_note {
+        (style.weight(Weight::Medium), p.ink.lerp(p.soft, 0.55))
+    } else {
+        (style.weight(headline), p.ink)
+    }
+}
+
 fn primary(ui: &mut Ui, title: &str, enabled: bool) -> bool {
     ui.add_enabled(enabled, |ui| {
         ui.add(Button::new(title).prominent()).clicked()
@@ -581,24 +597,28 @@ impl GlassApp {
         let room = (width - side - gap).max(1.0);
         let note = text_line(&e.post.note);
         let quote = (!note.is_empty()).then(|| {
-            let style = social::serif(ui, if lead { 30.0 } else { 20.0 }).italic();
+            let style = TextStyle::new(if lead { 26.0 } else { 19.0 });
             let lines = if lead { 4 } else { 3 };
             social::clamped(ui, &format!("“{note}”"), style, room, lines)
         });
-        // Without a note, what was shared is the headline itself.
-        let big = if quote.is_some() { 17.0 } else { 20.0 };
+        let stacked = lead || quote.is_none();
+        let size = if !stacked {
+            14.0
+        } else if quote.is_some() {
+            17.0
+        } else {
+            20.0
+        };
+        let (style, title_color) = share_title_style(p, quote.is_some(), size, Weight::Semibold);
         let title = ui.layout_text(
             &m.title,
-            &TextStyle::new(if lead || quote.is_none() { big } else { 14.0 })
-                .weight(Weight::Semibold)
-                .truncate(room * if lead || quote.is_none() { 1.0 } else { 0.55 }),
+            &style.truncate(if stacked { room } else { room * 0.55 }),
         );
         let comments = f.comments.get(id);
         let total = comments.map_or(0, Vec::len);
         let last = comments
             .and_then(|all| all.last())
             .and_then(|last| f.entries.get(last));
-        let stacked = lead || quote.is_none();
         let words = 20.0
             + quote.as_ref().map_or(0.0, |quote| 9.0 + quote.size.y)
             + 9.0
@@ -625,7 +645,7 @@ impl GlassApp {
             y += quote.size.y;
         }
         y += 9.0;
-        ui.painter().text(vec2(x, y), &title, p.ink);
+        ui.painter().text(vec2(x, y), &title, title_color);
         let about = about(m);
         if stacked {
             y += title.size.y + 2.0;
@@ -807,16 +827,11 @@ impl GlassApp {
         let room = (width - side - 28.0).max(1.0);
         let note = entry.post.note.trim();
         let quote = (!note.is_empty()).then(|| {
-            let style = social::serif(ui, 30.0).italic();
+            let style = TextStyle::new(26.0);
             social::clamped(ui, &format!("“{note}”"), style, room, 8)
         });
-        let title = social::clamped(
-            ui,
-            &m.title,
-            TextStyle::new(20.0).weight(Weight::Bold),
-            room,
-            2,
-        );
+        let (style, title_color) = share_title_style(p, quote.is_some(), 20.0, Weight::Bold);
+        let title = social::clamped(ui, &m.title, style, room, 2);
         let words = 22.0
             + quote.as_ref().map_or(0.0, |quote| 14.0 + quote.size.y)
             + 14.0
@@ -839,7 +854,7 @@ impl GlassApp {
             y += quote.size.y;
         }
         y += 14.0;
-        ui.painter().text(vec2(x, y), &title, p.ink);
+        ui.painter().text(vec2(x, y), &title, title_color);
         y += title.size.y + 2.0;
         let style = TextStyle::new(14.0).truncate(room);
         social::put(ui, vec2(x, y), &about(m), style, p.soft);
