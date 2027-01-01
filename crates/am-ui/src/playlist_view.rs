@@ -346,6 +346,7 @@ mod tests {
             name: "Mix".into(),
             description: None,
             apple_id: Some("p.one".into()),
+            library_year: None,
             items: Vec::new(),
         });
         let local = crate::collections::local_playlist_id(4);

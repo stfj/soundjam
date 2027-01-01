@@ -486,6 +486,7 @@ impl App {
                         track_count: u32::try_from(tracks.len()).ok(),
                         curator: None,
                         modified: None,
+                        library_year: None,
                         copyright: None,
                         share_id: None,
                         editable: true,
@@ -921,6 +922,7 @@ mod tests {
             name: "Mix".into(),
             description: None,
             apple_id: link.map(str::to_owned),
+            library_year: None,
             items: vec![],
         };
         let mut linked = [row(17, Some("p.1")), row(18, None), row(19, Some("p.3"))];

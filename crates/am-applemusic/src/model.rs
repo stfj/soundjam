@@ -192,6 +192,12 @@ pub struct PlaylistAttributes {
     pub curator_name: Option<String>,
     #[serde(rename = "lastModifiedDate")]
     pub last_modified_date: Option<String>,
+    #[serde(
+        rename = "dateCreated",
+        alias = "creationDate",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub date_created: Option<String>,
     #[serde(rename = "dateAdded")]
     pub date_added: Option<String>,
     pub copyright: Option<String>,

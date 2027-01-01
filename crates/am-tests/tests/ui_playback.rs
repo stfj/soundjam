@@ -603,6 +603,7 @@ fn open_playlist_for_test(
         track_count: Some(tracks.len() as u32),
         curator: None,
         modified: None,
+        library_year: None,
         copyright: None,
         share_id: None,
         editable: false,

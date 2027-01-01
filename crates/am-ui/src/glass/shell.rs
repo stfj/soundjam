@@ -211,14 +211,6 @@ fn entries<'a>(ctx: &mut Context, app: &'a App, open: &HashSet<String>) -> Vec<E
             Screen::SmartPlaylist(Some(playlist.id)),
         )
     }));
-    entries.extend(app.visible_local_playlists().map(|playlist| {
-        Entry::item(
-            Icon::Star,
-            &playlist.name,
-            Screen::Playlist(crate::local_playlist_id(playlist.id)),
-        )
-        .cover(app.local_covers.get(&playlist.id))
-    }));
     // The account's playlists pinned on Apple's servers come first, in pin
     // order; the stable sort keeps every other playlist in its own order.
     let mut account: Vec<_> = app.playlists.iter().collect();
@@ -258,12 +250,26 @@ fn entries<'a>(ctx: &mut Context, app: &'a App, open: &HashSet<String>) -> Vec<E
             .map(|p| row(p, 0)),
     );
     push_folders(&mut entries, app, open, None, 0, &row);
-    entries.extend(
-        account
-            .iter()
-            .filter(|p| !is_pinned(&p.id.0) && !filed.contains(p.id.0.as_str()))
-            .map(|p| row(p, 0)),
-    );
+    // Keep the pinned order and the owner's folder layout. A stable sort
+    // of the remaining rows leaves same-year and undated lists in source order.
+    let local = app.visible_local_playlists().map(|playlist| {
+        (
+            playlist.library_year,
+            Entry::item(
+                Icon::Star,
+                &playlist.name,
+                Screen::Playlist(crate::local_playlist_id(playlist.id)),
+            )
+            .cover(app.local_covers.get(&playlist.id)),
+        )
+    });
+    let cloud = account
+        .into_iter()
+        .filter(|p| !is_pinned(&p.id.0) && !filed.contains(p.id.0.as_str()))
+        .map(|p| (p.library_year, row(p, 0)));
+    let mut dated: Vec<_> = local.chain(cloud).collect();
+    dated.sort_by_key(|(year, _)| std::cmp::Reverse(*year));
+    entries.extend(dated.into_iter().map(|(_, entry)| entry));
     if theme::golden() {
         golden::plain_playlists(&mut entries);
     }
@@ -1216,6 +1222,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playlist_column_uses_creation_year_not_last_edit() {
+        let (mut app, _) = App::new(crate::glass::preview_tests::services().await);
+        let mut lists = crate::glass::preview_tests::filed_playlists().0;
+        lists[0].library_year = None;
+        lists[0].modified = Some("2026-03-05".into());
+        lists[1].library_year = Some(2012);
+        lists[2].library_year = Some(2021);
+        app.playlists = lists;
+        let ids = entries(&mut Context::new(), &app, &HashSet::new())
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Item {
+                    screen: Screen::Playlist(id),
+                    ..
+                } => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["p.3", "p.2", "p.1"]);
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
     async fn the_sidebar_shows_one_row_per_linked_playlist_in_either_load_order() {
         let services = crate::glass::preview_tests::services().await;
         let rows = |app: &App| {
@@ -1235,6 +1264,7 @@ mod tests {
             name: "Mix".into(),
             description: None,
             apple_id: Some("p.1".into()),
+            library_year: None,
             items: vec![],
         };
         let local = am_db::Playlist {

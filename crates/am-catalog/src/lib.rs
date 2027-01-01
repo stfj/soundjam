@@ -682,6 +682,7 @@ impl Catalog {
                         track_count: None,
                         curator: Some(item.subtitle.clone()),
                         modified: None,
+                        library_year: None,
                         copyright: None,
                         share_id: None,
                         editable: false,
@@ -2122,6 +2123,16 @@ fn playlist_from_resource(resource: &am_applemusic::PlaylistResource) -> am_core
         artwork: resource.attributes.artwork.as_ref().map(|a| a.to_artwork()),
         track_count: resource.attributes.track_count,
         curator: resource.attributes.curator_name.clone(),
+        library_year: [
+            resource.attributes.date_created.as_deref(),
+            resource.attributes.date_added.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|date| {
+            let year = date.get(..4)?.parse::<u16>().ok()?;
+            (date.as_bytes().get(4) == Some(&b'-') && year > 0).then_some(year)
+        }),
         modified: resource
             .attributes
             .last_modified_date

@@ -364,6 +364,9 @@ pub struct Playlist {
     pub curator: Option<String>,
     /// Last change (or creation), as the ISO date Apple sends.
     pub modified: Option<String>,
+    /// Creation year, or the year it joined this library when Apple only supplies that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_year: Option<u16>,
     pub copyright: Option<String>,
     /// Catalog counterpart of a public library playlist, if supplied by Apple.
     #[serde(default, skip_serializing_if = "Option::is_none")]

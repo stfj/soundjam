@@ -3114,6 +3114,7 @@ pub(crate) mod preview_tests {
                 name: "Summer Trip".into(),
                 description: None,
                 apple_id: None,
+                library_year: None,
                 items: Vec::new(),
             }];
         }
@@ -3148,6 +3149,7 @@ pub(crate) mod preview_tests {
                 track_count: None,
                 curator: Some("Apple Music".into()),
                 modified: Some("2026-12-01T10:00:00Z".into()),
+                library_year: None,
                 copyright: None,
                 share_id: None,
                 editable: true,
@@ -4566,6 +4568,7 @@ pub(crate) mod preview_tests {
             track_count: Some(30),
             curator: None,
             modified: None,
+            library_year: None,
             copyright: None,
             share_id: None,
             editable: true,
@@ -5505,6 +5508,7 @@ pub(crate) mod preview_tests {
             track_count: Some(12),
             curator: None,
             modified: None,
+            library_year: None,
             copyright: None,
             share_id: None,
             editable: true,

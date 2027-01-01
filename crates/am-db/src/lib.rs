@@ -112,6 +112,8 @@ pub struct Playlist {
     /// Id of the Apple Music cloud playlist created from this local one, when
     /// there is one: deleting either side deletes the other.
     pub apple_id: Option<String>,
+    #[serde(default)]
+    pub library_year: Option<u16>,
     pub items: Vec<(String, String)>,
 }
 
@@ -855,7 +857,7 @@ impl Db {
 
     pub async fn playlists(&self) -> Result<Vec<Playlist>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, name, description, apple_id FROM playlists ORDER BY name COLLATE NOCASE",
+            "SELECT id, name, description, apple_id, CAST(strftime('%Y',created_at) AS INTEGER) AS year FROM playlists ORDER BY name COLLATE NOCASE",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -867,6 +869,7 @@ impl Db {
                 name: r.get("name"),
                 description: r.get("description"),
                 apple_id: r.get("apple_id"),
+                library_year: r.get("year"),
                 items: self.playlist_items(id).await?,
             });
         }

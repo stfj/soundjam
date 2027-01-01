@@ -6269,6 +6269,7 @@ mod account_sync_tests {
             track_count: Some(count),
             curator: None,
             modified: None,
+            library_year: None,
             copyright: None,
             share_id: None,
             editable: true,

@@ -15,6 +15,7 @@ fn list(n: usize) -> Playlist {
         track_count: Some(n as u32),
         curator: None,
         modified: Some("2026-06-14".into()),
+        library_year: None,
         copyright: None,
         share_id: None,
         editable: true,
