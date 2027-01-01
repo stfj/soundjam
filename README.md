@@ -345,7 +345,7 @@ A fair question for anything that asks for your Apple password. Here is what the
 
 - **Your password goes to nobody but Apple, and never as plain text.** Sign-in uses SRP, a method that proves you know the password without sending it. The app doesn't save it.
 - **Device authorization requires your approval.** If Apple requests authorization for the cloud library, the app shows the request. You can authorize that device or decline and sign out.
-- **GitHub update checks are disabled in this build.** The app won't poll the upstream repository or install releases from it.
+- **Soundjam checks [stfj/soundjam](https://github.com/stfj/soundjam/releases) for updates.** It checks at launch and every five minutes while open. Use **Settings → General → Updates → Check** to check immediately.
 - **Two-factor authentication stays on.** Apple still asks for your code.
 - **No accounts, servers, ads or analytics of ours.** The app reports plays to Apple Music for Recently Played. Sharing with [Last.fm](#lastfm) starts only if you connect it.
 - **You can check.** The source is all here, and automatic tests run on every change for Windows and Linux.
@@ -355,14 +355,19 @@ A fair question for anything that asks for your Apple password. Here is what the
 - **It isn't an official app.** It relies on Apple services that aren't documented for others. They can change and break it, and using it may go against [Apple's terms](https://www.apple.com/legal/internet-services/itunes/). We can't rule out consequences for your account.
 - **Saved credentials require encryption.** The app uses macOS Keychain, Linux Secret Service, Windows DPAPI or Android Keystore. If secure storage is unavailable, saving fails. When upgrading, keep your keyring unlocked so the app can encrypt older files. A failed migration leaves the original file in place. Never share the app's data folder. Signing out removes the session and keeps the device profiles.
 - **Logs can contain your email address.** Look before attaching one to an issue.
-- **Updates are manual.** Soundjam keeps automatic GitHub update checks disabled. Build from this checkout to include the local changes.
+- **Private updates use your existing [GitHub CLI](https://cli.github.com/) login.** Each person needs read access to the repository. Run `gh auth login` once if needed. Soundjam asks the CLI for release details and never reads or saves a GitHub token. If the CLI is unavailable or the request fails, it tries the same repository anonymously.
+
+### Publishing and receiving updates
+
+Soundjam offers the latest stable GitHub Release when its version is higher than the installed build. Pushing commits to `main` alone won't trigger a prompt. To ship an update, bump the workspace version in `Cargo.toml`, update `Cargo.lock` and push a matching version tag such as `v0.2.11`. The [release workflow](.github/workflows/release.yml) builds the packages and publishes the release. Drafts and prereleases are skipped.
+
+On macOS, **Download** opens the release in your browser. Sign in with a GitHub account that can access the repository, download the matching Soundjam ZIP, quit the old app and replace it. **Remind Me Later** defers the prompt for that version for a day.
 
 ## Install it
 
 ### Download
 
-For this fork, [build Soundjam locally](#build-soundjam-on-an-apple-silicon-mac).
-The original project publishes the following files in its [upstream releases](https://github.com/cheditx/apple-music-rust/releases/latest).
+Use [Soundjam releases](https://github.com/stfj/soundjam/releases) or [build Soundjam locally](#build-soundjam-on-an-apple-silicon-mac). The available files depend on which platforms built successfully.
 
 | System | File | How to start it |
 |---|---|---|
@@ -374,8 +379,8 @@ The original project publishes the following files in its [upstream releases](ht
 | **Any Linux (AppImage)** | `linux-x64.AppImage` | `chmod +x apple-music-rust-linux-x64.AppImage && ./apple-music-rust-linux-x64.AppImage` |
 | **Any other Linux** | `linux-x64.tar.gz` | `tar -xzf apple-music-rust-linux-x64.tar.gz && ./apple-music-rust` |
 | **Linux on ARM** | the same, with `linux-arm64` | The same |
-| **Mac** with an Apple processor | `macos-arm64.zip` | Open the zip and move the app to Applications |
-| **Mac** with an Intel processor | `macos-x64.zip` | The same |
+| **Mac** with an Apple processor | `Soundjam-macos-arm64.zip` | Open the zip and move the app to Applications |
+| **Mac** with an Intel processor | `Soundjam-macos-x64.zip` | The same |
 
 - **The ARM and Mac files are new and have not been tried on a real computer yet.** If one doesn't work, open an issue. A release may leave out a system that could not be built.
 - **The programs aren't signed.** Windows may show a warning the first time. On a Mac, after the first attempt, allow the app in System Settings, Privacy & Security.

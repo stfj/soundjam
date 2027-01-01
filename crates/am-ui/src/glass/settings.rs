@@ -570,7 +570,7 @@ impl GlassApp {
             other => {
                 let text = match other {
                     Status::Checking => tr("Checking…").to_string(),
-                    Status::Latest => tr("You have the latest version.").to_string(),
+                    Status::Latest => "No newer release on stfj/soundjam.".to_string(),
                     Status::Failed(error) if !error.is_empty() => error.clone(),
                     _ => tr("Look for a new version of the app.").to_string(),
                 };

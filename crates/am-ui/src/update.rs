@@ -1,15 +1,11 @@
 //! Updates from the releases on GitHub.
 //!
-//! When a release repository is configured, the app asks for the latest release and offers to
-//! install it now or later, with what changed since this version. It asks again every
-//! few minutes, so that a release published while it is open is offered too. On Windows the program replaces its own file: the new
-//! one is downloaded beside it, checked against the digest GitHub gives, and put in
-//! its place. Elsewhere the page of the release is opened.
-//!
-//! Only the program file is touched. Settings, database, session and downloads are
-//! in other folders and stay as they are.
-//!
-//! The releases have to be public: the app carries no token of GitHub.
+//! Checks only the configured repository. For a private repository the GitHub
+//! CLI owns authentication and the user opens a release in their browser.
+//! The anonymous REST path also works for public releases. On Windows a
+//! public release with a matching asset and digest can install on request.
+
+mod github;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -28,7 +24,7 @@ use crate::{App, Message, Task};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Opt in only after choosing a trusted "owner/repository" for this build.
 // Cargo's repository metadata identifies the source, not an update authority.
-const RELEASE_REPOSITORY: Option<&str> = None;
+const RELEASE_REPOSITORY: Option<&str> = Some("stfj/soundjam");
 
 pub(crate) fn enabled() -> bool {
     RELEASE_REPOSITORY.is_some()
@@ -198,8 +194,28 @@ fn read_release(
     wanted: Option<&str>,
 ) -> Result<Option<Release>, String> {
     let release: ReleaseJson = serde_json::from_slice(body).map_err(|e| e.to_string())?;
-    if !newer(&release.tag_name, current) {
+    offer(release, current, wanted)
+}
+
+fn offer(
+    release: ReleaseJson,
+    current: &str,
+    wanted: Option<&str>,
+) -> Result<Option<Release>, String> {
+    if release.draft || release.prerelease || !newer(&release.tag_name, current) {
         return Ok(None);
+    }
+    let Some(repo) = RELEASE_REPOSITORY else {
+        return Ok(None);
+    };
+    let base = format!("https://github.com/{repo}/releases");
+    let tag = &release.tag_name;
+    if !tag
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b))
+        || release.html_url != format!("{base}/tag/{tag}")
+    {
+        return Err("Unexpected GitHub release link.".into());
     }
     let asset = match wanted {
         None => None,
@@ -213,7 +229,10 @@ fn read_release(
                 .digest
                 .as_deref()
                 .and_then(|d| d.strip_prefix("sha256:"))
-                .filter(|_| found.size <= LARGEST)
+                .filter(|_| {
+                    found.size <= LARGEST
+                        && found.browser_download_url == format!("{base}/download/{tag}/{wanted}")
+                })
                 .map(|sha256| Asset {
                     url: found.browser_download_url.clone(),
                     sha256: sha256.to_ascii_lowercase(),
@@ -304,6 +323,10 @@ fn note_lines(body: &str) -> Vec<Line> {
 /// list of releases: someone who skipped a few reads what they all changed.
 fn read_notes(body: &[u8], current: &str, latest: &str) -> Result<Vec<Note>, String> {
     let releases: Vec<ReleaseJson> = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    Ok(release_notes(releases, current, latest))
+}
+
+fn release_notes(releases: Vec<ReleaseJson>, current: &str, latest: &str) -> Vec<Note> {
     let mut notes: Vec<Note> = releases
         .into_iter()
         .filter(|r| !r.draft && !r.prerelease)
@@ -323,12 +346,13 @@ fn read_notes(body: &[u8], current: &str, latest: &str) -> Result<Vec<Note>, Str
             std::cmp::Ordering::Equal
         }
     });
-    Ok(notes)
+    notes
 }
 
-fn client() -> Result<reqwest::Client, String> {
+fn client(redirect: reqwest::redirect::Policy) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent(concat!("apple-music-rust/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Soundjam/", env!("CARGO_PKG_VERSION")))
+        .redirect(redirect)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
         .https_only(true)
@@ -349,7 +373,7 @@ async fn ask(
     }
     let response = request.send().await.map_err(|e| e.to_string())?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(tr("no public release was found").to_string());
+        return Err("For private Soundjam releases, sign in to GitHub CLI with an account that can read stfj/soundjam.".into());
     }
     response.error_for_status().map_err(|e| e.to_string())
 }
@@ -423,7 +447,8 @@ async fn install(
     progress: tokio::sync::mpsc::UnboundedSender<UpdateMessage>,
 ) -> Result<(), String> {
     let new = beside(&program, "new");
-    let result = download(&client()?, &asset, &new, &cancel, &progress).await;
+    let http = client(reqwest::redirect::Policy::limited(5))?;
+    let result = download(&http, &asset, &new, &cancel, &progress).await;
     let result = if result.is_ok() {
         let (program, new) = (program.clone(), new.clone());
         tokio::task::spawn_blocking(move || {
@@ -538,7 +563,7 @@ fn postpone(folder: &Path, version: &str, now: u64) -> std::io::Result<()> {
 
 /// Removes what the last update left beside the program.
 pub fn clean_up() {
-    if !enabled() {
+    if !cfg!(windows) || !enabled() {
         return;
     }
     let Ok(program) = std::env::current_exe() else {
@@ -614,8 +639,15 @@ impl App {
                 self.updater.in_flight = true;
                 let cached = self.updater.cached.take();
                 let request = async move {
+                    if let Some(gh) = github::executable() {
+                        if let Ok(release) = github::check(gh, repository).await {
+                            return Ok((release, None));
+                        }
+                    }
+                    // The anonymous fallback never receives CLI credentials.
                     let base = format!("https://api.github.com/repos/{repository}/releases");
-                    check(&client()?, &base, cached).await
+                    let http = client(reqwest::redirect::Policy::none())?;
+                    check(&http, &base, cached).await
                 };
                 return Task::perform(request, move |result| {
                     Message::Update(UpdateMessage::Checked { asked, result })
@@ -714,15 +746,39 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn no_repository_means_no_manual_or_background_checks() {
-        assert!(!enabled());
+    async fn startup_timer_and_settings_check_soundjam_releases() {
+        assert_eq!(RELEASE_REPOSITORY, Some("stfj/soundjam"));
         let (mut app, _) = App::new(crate::glass::preview_tests::services().await);
-        for asked in [true, false] {
-            drop(app.update_updater(UpdateMessage::Check { asked }));
-            assert!(!app.updater.in_flight);
-            assert!(app.updater.checked.is_none());
-        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        startup().spawn(tx);
+        let message = rx.recv().await.unwrap();
+        assert!(matches!(
+            message,
+            Message::Update(UpdateMessage::Check { asked: false })
+        ));
+        // Inspect the scheduled check without starting a real network request.
+        drop(app.dispatch(message));
+        assert!(app.updater.in_flight);
+        assert!(app.updater.checked.is_some());
+        drop(app.update_updater(UpdateMessage::Check { asked: true }));
+        assert_eq!(app.updater.status, Status::Checking);
+        drop(app.update_updater(UpdateMessage::Checked {
+            asked: false,
+            result: Ok((None, None)),
+        }));
+        assert_eq!(app.updater.status, Status::Latest);
+        assert!(!app.updater.asking);
         app.updater.checked = Some(Instant::now() - EVERY);
+        assert!(app.update_due());
+        let release = read_release(&release("v99.0.0", "null"), VERSION, None)
+            .unwrap()
+            .unwrap();
+        drop(app.update_updater(UpdateMessage::Checked {
+            asked: false,
+            result: Ok((Some(release.clone()), None)),
+        }));
+        assert_eq!(app.updater.status, Status::Available(release));
+        assert!(app.updater.asking);
         assert!(!app.update_due());
         app.services.engine.shutdown();
     }
@@ -870,9 +926,9 @@ mod tests {
 
     fn release(tag: &str, digest: &str) -> Vec<u8> {
         format!(
-            r#"{{"tag_name":"{tag}","html_url":"https://github.com/o/r/releases/tag/{tag}",
+            r#"{{"tag_name":"{tag}","html_url":"https://github.com/stfj/soundjam/releases/tag/{tag}",
             "assets":[{{"name":"apple-music-rust-windows-x64.exe","size":3,
-            "browser_download_url":"https://github.com/o/r/x.exe","digest":{digest}}}]}}"#
+            "browser_download_url":"https://github.com/stfj/soundjam/releases/download/{tag}/apple-music-rust-windows-x64.exe","digest":{digest}}}]}}"#
         )
         .into_bytes()
     }

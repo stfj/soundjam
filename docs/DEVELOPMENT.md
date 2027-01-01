@@ -74,12 +74,19 @@ that leave tvOS out.
 
 ## Updates
 
-GitHub update checks and installation are disabled. Changing Cargo metadata or Git remotes
-does not enable them. To opt into releases from a future fork, set `RELEASE_REPOSITORY` in
-`crates/am-ui/src/update.rs` to `Some("owner/repository")` and update the disabled-updater
-test. Choose a trusted public repository. Enabling the updater allows Windows builds to
-replace the executable with release assets from that repository. macOS and Linux open the
-release page.
+Soundjam checks stable releases from `stfj/soundjam` on launch, every five minutes and
+on demand in General settings. The update source is pinned by `RELEASE_REPOSITORY` in
+`crates/am-ui/src/update.rs`. Changing Cargo metadata or Git remotes leaves it unchanged.
+
+For private releases, the app uses a read-only GraphQL query through the installed
+GitHub CLI. The CLI manages authentication. Checks with no usable CLI session fall back
+to GitHub's anonymous releases API for the same repository. Private releases open
+in a browser on every platform. Windows can also install public releases on request
+when a matching executable and digest are available.
+
+Use `cargo test -p am-ui --lib update::` for local fixtures. With a signed-in GitHub
+CLI and repository read access, `cargo test -p am-ui --lib check_private_github_releases -- --ignored`
+exercises the live lookup without publishing a release.
 
 ## Command line
 
