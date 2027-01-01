@@ -4,6 +4,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CloudSyncError {
+    #[error("Apple requires your approval to authorize this device for the cloud library")]
+    AuthorizationRequired(Box<crate::account::Authorization>),
     /// The versioned bag lacks the expected keys or can't be parsed.
     #[error("invalid bag: {0}")]
     Bag(String),
@@ -54,8 +56,8 @@ impl CloudSyncError {
         status == 429 || (500..600).contains(&status)
     }
 
-    /// Shortcut for transport errors.
-    pub fn transport<E: std::fmt::Display>(err: &E) -> Self {
-        CloudSyncError::Transport(err.to_string())
+    /// Query strings can contain one-time authorization or upload credentials.
+    pub fn transport(err: reqwest::Error) -> Self {
+        CloudSyncError::Transport(err.without_url().to_string())
     }
 }

@@ -67,11 +67,7 @@ pub(crate) async fn connect(data_dir: &Path) -> Result<(CloudConnection, State),
     let store = crate::session::refresh_saved_session(data_dir)
         .await?
         .ok_or_else(|| CloudSyncError::SignIn("no saved sign-in".into()))?;
-    let read_state = |name: &str| -> Result<State, CloudSyncError> {
-        let text = std::fs::read_to_string(data_dir.join(name))
-            .map_err(|e| CloudSyncError::Bag(format!("{name} can't be read: {e}")))?;
-        State::from_json(&text).map_err(|e| CloudSyncError::Bag(format!("{name} is invalid: {e}")))
-    };
+    let read_state = |name: &str| am_auth::provision::read_device_state(&data_dir.join(name));
     // Anisette: the windows/auth provisioning rules the Store requests, as in the real
     // client.
     let device = read_state("auth_device.json")?;
@@ -117,46 +113,45 @@ fn signed_headers(
     Vec::new()
 }
 
-/// Turns on the cloud library and gets the CUID/TID, following the dialog if there is
-/// one.
-pub(crate) async fn ensure_enabled(
+/// A normal connection may request authorization, but cannot grant it.
+async fn ensure_enabled(
     connection: &CloudConnection,
-    machine_guid: &str,
+    approval: Option<account::Authorization>,
 ) -> Result<CloudAccountInfo, CloudSyncError> {
-    let enable_url = connection
-        .bag
-        .url("cloud-add-computer")
-        .ok_or_else(|| CloudSyncError::Bag("bag without cloud-add-computer".into()))?;
-    let headers = anisette::uc_headers_family(&connection.identity, now_seconds(), Family::Amd)?;
+    let store = &connection.identity.store;
+    let mut headers =
+        anisette::uc_headers_family(&connection.identity, now_seconds(), Family::Amd)?;
     let body = account::store_request_body();
-    let body_bytes = genius::to_xml(&body)?;
-    let mut signed = headers.clone();
-    signed.extend(signed_headers(connection, &body_bytes, "SP", true));
-    let mut response =
-        account::enable_cloud_library(&connection.http, enable_url, machine_guid, &signed).await?;
-    // Authorization dialog: the client presses "OK" by running its Goto.
-    for _ in 0..3 {
-        let Some(goto_url) = account::dialog_goto_url(&response) else {
-            break;
-        };
-        let body = account::store_request_body();
-        let body_bytes = genius::to_xml(&body)?;
-        let mut goto_headers = headers.clone();
-        goto_headers.extend(signed_headers(connection, &body_bytes, "SP", true));
-        response = account::perform_dialog_goto(&connection.http, &goto_url, &goto_headers).await?;
-    }
-    CloudAccountInfo::from_response(&response)
-        .inspect(|info| {
-            tracing::info!(
-                cuid_len = info.cuid.len(),
-                troveid_present = info.troveid.is_some(),
-                "cloud-info received from enable"
-            );
-        })
-        .ok_or_else(|| {
-            let preview = plist_preview(&response);
-            CloudSyncError::Rejected(preview)
-        })
+    headers.extend(signed_headers(
+        connection,
+        &genius::to_xml(&body)?,
+        "SP",
+        true,
+    ));
+    let response = match approval {
+        None => {
+            let enable_url = connection
+                .bag
+                .url("cloud-add-computer")
+                .ok_or_else(|| CloudSyncError::Bag("bag without cloud-add-computer".into()))?;
+            account::enable_cloud_library(&connection.http, enable_url, &store.guid, &headers)
+                .await?
+        }
+        Some(request) => {
+            let url = request.approved_url(store)?;
+            genius::post_plist(&connection.http, url.as_str(), &headers, &body).await?
+        }
+    };
+    account::library_reply(&response, store)
+}
+
+pub(crate) async fn authorize(
+    data_dir: &Path,
+    request: account::Authorization,
+) -> Result<(CloudConnection, CloudAccountInfo), CloudSyncError> {
+    let (connection, _) = connect(data_dir).await?;
+    let info = ensure_enabled(&connection, Some(request)).await?;
+    Ok((connection, info))
 }
 
 /// Opens the connection and turns on the library. An expired session is renewed and
@@ -165,8 +160,7 @@ pub(crate) async fn connect_enabled(
     data_dir: &Path,
 ) -> Result<(CloudConnection, CloudAccountInfo), CloudSyncError> {
     let (connection, _store_device) = connect(data_dir).await?;
-    let machine_guid = connection.identity.store.guid.clone();
-    match ensure_enabled(&connection, &machine_guid).await {
+    match ensure_enabled(&connection, None).await {
         Ok(info) => Ok((connection, info)),
         Err(
             error @ (CloudSyncError::Rejected(_)
@@ -177,8 +171,7 @@ pub(crate) async fn connect_enabled(
             tracing::info!(%error, "Windows Store session expired: renewing it");
             crate::session::replace_rejected_session(data_dir, &connection.identity.store).await?;
             let (connection, _store_device) = connect(data_dir).await?;
-            let machine_guid = connection.identity.store.guid.clone();
-            let info = ensure_enabled(&connection, &machine_guid).await?;
+            let info = ensure_enabled(&connection, None).await?;
             Ok((connection, info))
         }
         Err(error) => Err(error),

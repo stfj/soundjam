@@ -6,6 +6,15 @@
 *.exp
 
 # local databases and caches
+session.json
+identity.json
+auth_device.json
+store_device.json
+refused_credentials.json
+connect-key.dat
+cookies.txt
+music.apple.com_cookies.txt
+app.log
 lastfm.dat
 lastfm.off
 *.sqlite

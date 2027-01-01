@@ -9,6 +9,7 @@ use rust_glass::input::Key;
 use rust_glass::paint::Painter;
 use rust_glass::prelude::*;
 use rust_glass::text::TextAlign;
+use zeroize::Zeroize;
 
 use super::{logo, GlassApp};
 use crate::chrome::TITLE_BAR;
@@ -365,14 +366,18 @@ impl GlassApp {
         }
         if !signed_in || link == LibraryLink::SignInNeeded {
             self.welcome.asks_sign_in = true;
-        } else if link == LibraryLink::Unreachable {
+        } else if matches!(
+            link,
+            LibraryLink::Unreachable | LibraryLink::AuthorizationRequired
+        ) {
             self.welcome.asks_sign_in = false;
         }
+        if self.welcome.wanted && (!wanted || link == LibraryLink::AuthorizationRequired) {
+            self.welcome.password.zeroize();
+            self.welcome.code.zeroize();
+            self.welcome.token.zeroize();
+        }
         if !wanted && self.welcome.wanted {
-            // Neither the password nor the focus outlive the screens.
-            self.welcome.password.clear();
-            self.welcome.code.clear();
-            self.welcome.token.clear();
             ctx.set_focus(None);
             if signed_in && account_page {
                 self.send(Message::Navigate(Screen::Home));
@@ -465,7 +470,7 @@ impl GlassApp {
         let asks_code = (app.pending_2fa.is_some() || self.welcome.verifying)
             && self.welcome.step == Step::Account;
         if !asks_code {
-            self.welcome.code.clear();
+            self.welcome.code.zeroize();
         }
         let current = match self.welcome.step {
             Step::Greeting | Step::Language => 0,
@@ -497,6 +502,9 @@ impl GlassApp {
             ui.in_rect(id.0, place, |ui| match page {
                 0 => self.draw_languages(ui, place, active),
                 1 => self.draw_theme(ui, app, place, active),
+                2 if app.library_link == LibraryLink::AuthorizationRequired => {
+                    self.draw_authorization(ui, app, place, active);
+                }
                 2 if self.welcome.asks_sign_in => self.draw_sign_in(ui, app, place, active),
                 2 => self.draw_unreachable(ui, app, place, active),
                 _ if self.welcome.web => self.draw_web(ui, app, place, active),
@@ -724,6 +732,42 @@ impl GlassApp {
         app.account_busy || just_sent || checking
     }
 
+    fn draw_authorization(&mut self, ui: &mut Ui, app: &App, area: Rect, active: bool) {
+        let Some(request) = &app.library_authorization else {
+            return;
+        };
+        let texts = self.welcome.texts();
+        let busy = self.welcome_busy(ui.ctx, app);
+        column(ui, area, "welcome-authorization", COLUMN, |ui| {
+            ui.space(((area.height() - 460.0) * 0.4).clamp(4.0, 160.0));
+            account_badge(ui);
+            ui.space(18.0);
+            paragraph(ui, texts.authorize_title, 28.0, Weight::Bold, look::text());
+            ui.space(12.0);
+            paragraph(
+                ui,
+                texts.authorize_text,
+                16.0,
+                Weight::Regular,
+                look::text(),
+            );
+            if !request.message.is_empty() {
+                ui.space(12.0);
+                paragraph(ui, &request.message, 16.0, Weight::Regular, look::text());
+            }
+            ui.space(26.0);
+            if proceed_button(ui, texts.authorize, active && !busy, busy) && active && !busy {
+                self.welcome.sent_at = Some(ui.ctx.time);
+                self.send(Message::ApproveLibrary(app.daap_watch_generation));
+            }
+            ui.space(8.0);
+            if text_button(ui, texts.decline, 16.0) && active && !busy {
+                self.send(Message::DisconnectAccount);
+            }
+            ui.space(20.0);
+        });
+    }
+
     /// The account is there, its library does not answer.
     fn draw_unreachable(&mut self, ui: &mut Ui, app: &App, area: Rect, active: bool) {
         let texts = self.welcome.texts();
@@ -797,7 +841,7 @@ impl GlassApp {
             // Another address needs its own password.
             if email.changed() && state.asks_password {
                 state.asks_password = false;
-                state.password.clear();
+                state.password.zeroize();
             }
             if state.asks_password {
                 ui.space(10.0);
@@ -857,7 +901,9 @@ impl GlassApp {
             self.welcome.sent_at = Some(ui.ctx.time);
             self.welcome.attempted = true;
             self.send(Message::LoginEmailChanged(self.welcome.email.clone()));
-            self.send(Message::LoginPasswordChanged(self.welcome.password.clone()));
+            self.send(Message::LoginPasswordChanged(
+                self.welcome.password.clone().into(),
+            ));
             self.send(Message::LoginSubmit);
         }
         if back && !busy {
@@ -1020,17 +1066,17 @@ impl GlassApp {
             return;
         }
         if web {
-            self.welcome.code.clear();
+            self.welcome.code.zeroize();
             self.send(Message::LoginCancelled);
             self.open_web();
         } else if submit {
             self.welcome.sent_at = Some(ui.ctx.time);
             self.welcome.verifying = true;
-            self.send(Message::LoginCodeChanged(self.welcome.code.clone()));
+            self.send(Message::LoginCodeChanged(self.welcome.code.clone().into()));
             self.send(Message::LoginCodeSubmit);
             ui.ctx.request_repaint();
         } else if by_sms {
-            self.welcome.code.clear();
+            self.welcome.code.zeroize();
             self.send(Message::LoginSendSms);
         } else if back {
             self.send(Message::LoginCancelled);

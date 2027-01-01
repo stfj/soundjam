@@ -46,6 +46,8 @@ impl Stage {
         let mut sent = Vec::new();
         while let Ok(message) = self.messages.try_recv() {
             match message {
+                Message::ApproveLibrary(_) => sent.push("authorize".into()),
+                Message::DisconnectAccount => sent.push("decline".into()),
                 Message::LoginSubmit => sent.push("submit".to_string()),
                 Message::LoginCodeSubmit => sent.push("code".to_string()),
                 Message::LoginSendSms => sent.push("sms".to_string()),
@@ -131,6 +133,52 @@ impl Stage {
         let services = Arc::clone(&self.app.app.lock().services);
         services.engine.shutdown();
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a GPU"]
+async fn the_cloud_authorization_requires_a_current_explicit_click() {
+    let mut stage = Stage::new(1200, 800, 1.0).await;
+    stage.sign_in();
+    let store = am_auth::store::StoreSession::new("device", "account", "token", "us");
+    let reply = plist::to_value(&serde_json::json!({"dialog": {
+        "kind": "authorization", "message": "Allow library access?",
+        "okButtonAction": {"kind":"Goto", "url":"https://buy.itunes.apple.com/approve"}
+    }}))
+    .unwrap();
+    let Err(am_cloudsync::CloudSyncError::AuthorizationRequired(request)) =
+        am_cloudsync::account::library_reply(&reply, &store)
+    else {
+        panic!("missing prompt")
+    };
+    {
+        let mut app = stage.app.app.lock();
+        app.library_authorization = Some(request);
+        app.library_link = LibraryLink::AuthorizationRequired;
+        assert!(app.start_daap_watch().is_none());
+        drop(app.update(Message::RetryLibraryLink));
+        let stale = app.daap_watch_generation.wrapping_add(1);
+        drop(app.update(Message::ApproveLibrary(stale)));
+        assert!(app.library_authorization.is_some());
+        assert!(!app.daap_watch_running);
+    }
+    for _ in 0..90 {
+        assert!(stage.step(&[]).is_empty());
+    }
+    assert!(stage.app.welcome.covers);
+    assert!(stage.step(&[Event::Key(Key::Enter)]).is_empty());
+    // Stage captures each choice without executing the returned task.
+    assert_eq!(stage.click("Decline and Sign Out"), ["decline"]);
+    assert_eq!(stage.click("Authorize Device"), ["authorize"]);
+    {
+        let mut app = stage.app.app.lock();
+        let generation = app.daap_watch_generation;
+        drop(app.update(Message::ApproveLibrary(generation)));
+        assert!(app.library_authorization.is_none());
+        assert!(app.daap_watch_running);
+        assert_eq!(app.library_link, LibraryLink::Checking);
+    }
+    stage.finish();
 }
 
 #[tokio::test]

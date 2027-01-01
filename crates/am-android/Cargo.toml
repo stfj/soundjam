@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 # Empty on every other system, so that the workspace still builds there.
 [target.'cfg(target_os = "android")'.dependencies]
 am-applemusic.workspace = true
+am-auth.workspace = true
 am-audio.workspace = true
 am-catalog.workspace = true
 am-config.workspace = true

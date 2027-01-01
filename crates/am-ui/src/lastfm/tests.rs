@@ -3,6 +3,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 fn keys() -> Keys {
+    am_platform::secret::use_test_keyring();
     Keys {
         key: "a".repeat(32),
         secret: "b".repeat(32),
@@ -179,7 +180,6 @@ fn private_file_survives_restart_and_disconnect_forgets_it() {
         .push_back(queued(12));
     service.save();
     assert!(!service.storage_failed());
-    #[cfg(windows)]
     assert!(
         !String::from_utf8_lossy(&std::fs::read(&service.path).unwrap()).contains(&keys().secret)
     );

@@ -24,3 +24,6 @@ hound.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+am-platform = { workspace = true, features = ["test-support"] }

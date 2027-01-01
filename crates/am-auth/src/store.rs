@@ -97,11 +97,8 @@ impl StoreSession {
     /// Safe to print.
     pub fn redacted(&self) -> String {
         format!(
-            "guid={}… dsid={} storefront={} token={}…",
-            self.guid.chars().take(8).collect::<String>(),
-            self.dsid,
-            self.storefront,
-            self.password_token.chars().take(6).collect::<String>()
+            "guid=[REDACTED] dsid=[REDACTED] storefront={} token=[REDACTED]",
+            self.storefront
         )
     }
 }
@@ -118,7 +115,7 @@ mod tests {
         let back: StoreSession = serde_json::from_str(&text).unwrap();
         assert_eq!(session, back);
         assert!(back.redacted().contains("143450-2,31"));
-        assert!(!back.redacted().contains("s3cr3t"));
+        assert!(!back.redacted().contains("abcdef"));
     }
 
     #[test]

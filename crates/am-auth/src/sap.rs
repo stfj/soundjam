@@ -886,8 +886,8 @@ impl Platform {
     }
 }
 
-/// Opens a SAP session for `platform`, sending `headers` (typically the store
-/// client's user agent and language) with both setup requests.
+/// Only the Store setup endpoint receives account headers. The public
+/// certificate host needs only the client type and language.
 pub async fn open_platform(
     http: &reqwest::Client,
     certificate_url: &str,
@@ -895,9 +895,14 @@ pub async fn open_platform(
     platform: Platform,
     headers: &[(String, String)],
 ) -> Result<Session, AuthError> {
+    let certificate_url =
+        crate::http::trusted_url(certificate_url, |host| host == "s.mzstatic.com")?;
+    let setup_url = crate::http::store_url(setup_url)?;
     let mut certificate_request = http.get(certificate_url);
     for (name, value) in headers {
-        certificate_request = certificate_request.header(name, value);
+        if name.eq_ignore_ascii_case("user-agent") || name.eq_ignore_ascii_case("accept-language") {
+            certificate_request = certificate_request.header(name, value);
+        }
     }
     let certificate_response = certificate_request.send().await?;
     let status = certificate_response.status().as_u16();

@@ -189,7 +189,17 @@ pub struct DaapClient {
 impl DaapClient {
     /// Opens the session and gets the CUID with the existing `cloud-info` flow.
     pub async fn connect(data_dir: &Path) -> Result<Self, CloudSyncError> {
-        let (connection, info) = upload::connect_enabled(data_dir).await?;
+        Self::open(data_dir, None).await
+    }
+
+    async fn open(
+        data_dir: &Path,
+        approval: Option<crate::account::Authorization>,
+    ) -> Result<Self, CloudSyncError> {
+        let (connection, info) = match approval {
+            Some(request) => upload::authorize(data_dir, request).await?,
+            None => upload::connect_enabled(data_dir).await?,
+        };
         let base = crate::debug_var("AM_DAAP_BASE")
             .ok()
             .filter(|value| !value.is_empty())
@@ -257,19 +267,17 @@ impl DaapClient {
     ) -> Result<Vec<u8>, CloudSyncError> {
         let url = format!("{}{}", self.base, path);
         let headers = self.headers(&body, content_type)?;
-        let mut request = self.connection.http.post(url).body(body);
+        let mut request = self
+            .connection
+            .http
+            .post(am_auth::http::store_url(&url)?)
+            .body(body);
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| CloudSyncError::transport(&error))?;
+        let response = request.send().await.map_err(CloudSyncError::transport)?;
         let status = response.status();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| CloudSyncError::transport(&error))?;
+        let bytes = response.bytes().await.map_err(CloudSyncError::transport)?;
         if !status.is_success() {
             return Err(CloudSyncError::Unexpected {
                 status: status.as_u16(),
@@ -1016,6 +1024,7 @@ pub enum WatchOutcome {
 /// from one step to the next: no lock is needed.
 #[derive(Default)]
 pub struct DaapWatcher {
+    approval: Option<crate::account::Authorization>,
     client: Option<DaapClient>,
     revision: Option<u32>,
 }
@@ -1031,6 +1040,12 @@ impl DaapWatcher {
         Self::default()
     }
 
+    /// Only an explicit UI confirmation may supply the server's one-use action.
+    pub fn approve(&mut self, request: crate::account::Authorization) {
+        self.client = None;
+        self.approval = Some(request);
+    }
+
     /// One step: connects if needed, then waits for a new revision. On an error the
     /// session is dropped and it starts over.
     pub async fn step(mut self, data_dir: &Path) -> (Self, Result<WatchOutcome, CloudSyncError>) {
@@ -1044,7 +1059,7 @@ impl DaapWatcher {
 
     async fn step_inner(&mut self, data_dir: &Path) -> Result<WatchOutcome, CloudSyncError> {
         if self.client.is_none() {
-            self.client = Some(DaapClient::connect(data_dir).await?);
+            self.client = Some(DaapClient::open(data_dir, self.approval.take()).await?);
             self.revision = None;
         }
         let client = self.client.as_ref().expect("client just created");
@@ -1870,17 +1885,8 @@ async fn attempt(
     path: &str,
     fields: Vec<(&str, String)>,
 ) -> String {
-    let body = encode_form(&fields);
-    if let Ok(directory) = crate::debug_var("AM_DAAP_DUMP_DIR") {
-        let _ = std::fs::create_dir_all(&directory);
-        let _ = std::fs::write(format!("{directory}/{label}-request.bin"), &body);
-    }
     match client.post_form(path, &fields).await {
         Ok(response) => {
-            if let Ok(directory) = crate::debug_var("AM_DAAP_DUMP_DIR") {
-                let _ = std::fs::create_dir_all(&directory);
-                let _ = std::fs::write(format!("{directory}/{label}-response.bin"), &response);
-            }
             let mut formatted = format_dmap(&response);
             if formatted.len() > 16_000 {
                 formatted.truncate(16_000);
@@ -1894,8 +1900,7 @@ async fn attempt(
 
 /// Read-only probe: handshake, update, playlists, songs and pins.
 ///
-/// Answers are printed as a DMAP tree. If `AM_DAAP_DUMP_DIR` is set, requests and
-/// answers are also saved there.
+/// Answers are printed as a DMAP tree.
 pub async fn probe(data_dir: &Path) -> Result<String, CloudSyncError> {
     let client = DaapClient::connect(data_dir).await?;
     let mut report = format!(

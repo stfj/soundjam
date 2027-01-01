@@ -76,12 +76,24 @@ impl DeviceIdentity {
     pub fn load_or_create(path: &Path) -> Result<Self> {
         match std::fs::read(path) {
             Ok(bytes) => {
-                let plain = Zeroizing::new(am_platform::secret::unprotect(bytes)?);
+                // Older Unix builds stored the 32-byte signing key directly.
+                let legacy = !cfg!(windows)
+                    && bytes.len() == 32
+                    && !am_platform::secret::is_protected(&bytes);
+                let plain = Zeroizing::new(if legacy {
+                    bytes
+                } else {
+                    am_platform::secret::unprotect(bytes)?
+                });
                 let secret: [u8; 32] = plain
                     .as_slice()
                     .try_into()
                     .map_err(|_| ConnectError::Crypto("invalid device key"))?;
-                Ok(Self::from_secret(&Zeroizing::new(secret)))
+                let secret = Zeroizing::new(secret);
+                if legacy {
+                    write_private(path, &am_platform::secret::protect(secret.to_vec())?)?;
+                }
+                Ok(Self::from_secret(&secret))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let identity = Self::generate();
@@ -214,9 +226,20 @@ mod tests {
 
     #[test]
     fn the_key_and_its_identifier_survive_a_restart() {
+        am_platform::secret::use_test_keyring();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("key");
+        #[cfg(unix)]
+        std::fs::write(&path, [42; 32]).unwrap();
         let first = DeviceIdentity::load_or_create(&path).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            first.device_id(),
+            DeviceIdentity::from_secret(&[42; 32]).device_id()
+        );
+        assert!(am_platform::secret::is_protected(
+            &std::fs::read(&path).unwrap()
+        ));
         let again = DeviceIdentity::load_or_create(&path).unwrap();
         assert_eq!(first.device_id(), again.device_id());
         assert_eq!(first.device_id().len(), 32);

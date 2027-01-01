@@ -2,9 +2,8 @@
 //!
 //! - Windows: DPAPI (`CryptProtectData` / `CryptUnprotectData`), with zeroized plaintext buffers.
 //! - Linux & macOS: AES-256-CBC + HMAC-SHA256 using a random 32-byte key stored in the OS
-//!   keyring (Secret Service on Linux, Keychain on macOS), falling back to the existing
-//!   owner-only `0600` file when no keyring daemon is available. A debug build never
-//!   encrypts, so that tests and rebuilt programs don't ask for the keyring.
+//!   keyring (Secret Service on Linux, Keychain on macOS), including debug builds.
+//! A missing or locked keyring fails the save. Never substitute plaintext.
 
 use std::io;
 
@@ -102,26 +101,26 @@ mod platform {
     }
 
     pub fn protect(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-        if cfg!(debug_assertions) {
-            return Ok(bytes);
-        }
-        Ok(protect_with_keyring(bytes))
+        protect_with_keyring(bytes, || storage_key(true))
     }
 
-    pub(super) fn protect_with_keyring(bytes: Vec<u8>) -> Vec<u8> {
+    pub(super) fn protect_with_keyring(
+        bytes: Vec<u8>,
+        get_key: impl FnOnce() -> io::Result<Key>,
+    ) -> io::Result<Vec<u8>> {
         let bytes = Zeroizing::new(bytes);
-        match storage_key(true) {
-            Ok(key) => seal_with_key(&key, &bytes),
-            Err(error) => {
-                tracing::debug!(%error, "OS keyring unavailable; falling back to 0600 file");
-                bytes.to_vec()
-            }
-        }
+        let key = get_key().map_err(|error| {
+            io::Error::other(format!("Cannot save credentials securely. Unlock the system keyring and restart the app ({error})."))
+        })?;
+        Ok(seal_with_key(&key, &bytes))
     }
 
     pub fn unprotect(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
         if !is_protected(&bytes) {
-            return Ok(bytes);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unencrypted secret",
+            ));
         }
         let key = storage_key(false)?;
         open_with_key(&key, &bytes)
@@ -327,9 +326,6 @@ mod platform {
     }
 
     pub fn protect(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-        if cfg!(debug_assertions) {
-            return Ok(bytes);
-        }
         let (vm_ptr, act_ptr) = crate::android_activity()
             .ok_or_else(|| io::Error::other("Android MainActivity is not attached"))?;
         let vm = unsafe { JavaVM::from_raw(vm_ptr.cast()) }.map_err(io::Error::other)?;
@@ -360,7 +356,10 @@ mod platform {
 
     pub fn unprotect(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
         if !is_protected(&bytes) {
-            return Ok(bytes);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unencrypted secret",
+            ));
         }
         let (vm_ptr, act_ptr) = crate::android_activity()
             .ok_or_else(|| io::Error::other("Android MainActivity is not attached"))?;
@@ -400,12 +399,18 @@ mod platform {
 mod platform {
     use std::io;
 
-    pub fn protect(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-        Ok(bytes)
+    pub fn protect(_bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "secure credential storage is unavailable",
+        ))
     }
 
-    pub fn unprotect(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-        Ok(bytes)
+    pub fn unprotect(_bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "secure credential storage is unavailable",
+        ))
     }
 
     pub fn is_protected(_bytes: &[u8]) -> bool {
@@ -413,7 +418,20 @@ mod platform {
     }
 }
 
-/// Encrypts `bytes` for the current OS user when a keyring/DPAPI backend is available.
+/// Test binaries must explicitly opt in before saving fixtures. A normal debug
+/// build (even with all features enabled) always uses the system backend.
+#[cfg(feature = "test-support")]
+pub fn use_test_keyring() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            keyring::set_default_credential_builder(keyring::mock::default_credential_builder())
+        });
+    }
+}
+
+/// Encrypts secrets for the current OS user or fails without writing anything.
 pub fn protect(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
     platform::protect(bytes)
 }
@@ -458,10 +476,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_plain_json_passes_through_unprotect() {
+    fn unprotect_rejects_unencrypted_data() {
         let plain = br#"{"user_token":"abc"}"#.to_vec();
         assert!(!is_protected(&plain));
-        assert_eq!(unprotect(plain.clone()).unwrap(), plain);
+        assert!(unprotect(plain).is_err());
     }
 
     #[test]
@@ -477,9 +495,9 @@ mod tests {
     }
 
     #[test]
-    fn debug_builds_leave_the_keyring_alone() {
-        let plain = b"{}".to_vec();
-        assert_eq!(protect(plain.clone()).unwrap(), plain);
+    fn unavailable_keyring_fails_instead_of_returning_plaintext() {
+        let result = protect_with_keyring(b"secret".to_vec(), || Err(io::Error::other("locked")));
+        assert!(result.unwrap_err().to_string().contains("locked"));
     }
 
     #[test]
@@ -490,7 +508,7 @@ mod tests {
         if let Ok(earlier) = std::fs::read(&path) {
             assert_eq!(unprotect(earlier).unwrap(), plain);
         }
-        let sealed = protect_with_keyring(plain.clone());
+        let sealed = protect(plain.clone()).expect("keyring");
         assert!(is_protected(&sealed));
         assert_eq!(unprotect(sealed.clone()).unwrap(), plain);
         std::fs::write(path, sealed).unwrap();

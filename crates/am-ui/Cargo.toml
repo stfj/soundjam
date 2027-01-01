@@ -113,3 +113,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+am-platform = { workspace = true, features = ["test-support"] }

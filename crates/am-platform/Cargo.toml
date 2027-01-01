@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Platform integration: paths, media controls, single instance."
 
+[features]
+test-support = []
+
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true

@@ -41,26 +41,22 @@ pub async fn post_plist_ct(
     content_type: Option<&str>,
 ) -> Result<Value, CloudSyncError> {
     let mut serialized = to_xml(body)?;
-    let mut request = http.post(url).body(std::mem::take(&mut serialized));
+    let mut request = http
+        .post(am_auth::http::store_url(url)?)
+        .body(std::mem::take(&mut serialized));
     if let Some(ct) = content_type {
         request = request.header("Content-Type", ct);
     }
     for (name, value) in headers {
         request = request.header(name, value);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| CloudSyncError::transport(&e))?;
+    let response = request.send().await.map_err(CloudSyncError::transport)?;
     let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| CloudSyncError::transport(&e))?;
+    let bytes = response.bytes().await.map_err(CloudSyncError::transport)?;
     if !status.is_success() {
         return Err(CloudSyncError::Unexpected {
             status: status.as_u16(),
-            body: String::from_utf8_lossy(&bytes).chars().take(400).collect(),
+            body: "Store request failed".into(),
         });
     }
     Value::from_reader(Cursor::new(&bytes[..]))

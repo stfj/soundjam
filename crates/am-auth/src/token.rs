@@ -864,7 +864,7 @@ pub async fn media_from_store_credentials(
                 if pair.is_empty() || !pair.contains('=') {
                     continue;
                 }
-                jar.add_cookie_str(&format!("{pair}; Path=/; Domain=.apple.com"), &url);
+                jar.add_cookie_str(&format!("{pair}; Path=/; Secure"), &url);
             }
         }
     }

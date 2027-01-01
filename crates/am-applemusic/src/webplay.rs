@@ -95,7 +95,7 @@ impl WebKeys {
         extra: Value,
     ) -> Self {
         Self {
-            http: client.http_client(),
+            http: client.account_http(),
             credentials: client.credentials(),
             license_url,
             cert_url,
@@ -172,6 +172,8 @@ async fn post(http: &Client, credentials: &Credentials, url: &str, body: &Value)
         .user_token
         .as_deref()
         .ok_or(AppleError::NoUserToken)?;
+    let url = am_auth::http::store_url(url)
+        .map_err(|_| AppleError::DisallowedUrl("playback service".into()))?;
     let response = http
         .post(url)
         .bearer_auth(&credentials.developer_token)
@@ -211,7 +213,7 @@ pub(crate) enum LibraryAsset {
 pub(crate) async fn library_asset(client: &AppleClient, library_id: &str) -> Result<LibraryAsset> {
     let request = json!({"universalLibraryId": library_id, "isLibrary": true});
     let body = post(
-        &client.http_client(),
+        &client.account_http(),
         &client.credentials(),
         WEB_PLAYBACK_URL,
         &request,
@@ -224,7 +226,7 @@ pub(crate) async fn library_asset(client: &AppleClient, library_id: &str) -> Res
 pub(crate) async fn catalog_asset(client: &AppleClient, song_id: &str) -> Result<LibraryAsset> {
     let request = json!({ "salableAdamId": song_id });
     let body = post(
-        &client.http_client(),
+        &client.account_http(),
         &client.credentials(),
         WEB_PLAYBACK_URL,
         &request,

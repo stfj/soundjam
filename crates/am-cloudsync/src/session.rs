@@ -231,11 +231,7 @@ async fn renew(
         });
     }
     // Stati ADI: windows/auth (auth_device.json) e store (store_device.json).
-    let read_state = |name: &str| -> Result<State, CloudSyncError> {
-        let text = std::fs::read_to_string(data_dir.join(name))
-            .map_err(|e| CloudSyncError::Bag(format!("{name} can't be read: {e}")))?;
-        State::from_json(&text).map_err(|e| CloudSyncError::Bag(format!("{name} is invalid: {e}")))
-    };
+    let read_state = |name: &str| am_auth::provision::read_device_state(&data_dir.join(name));
     let device = read_state("auth_device.json")?;
     let store_device = read_state("store_device.json")?;
     let fresh =
@@ -254,6 +250,10 @@ async fn renew(
     let Some(mut latest) = session_store.load() else {
         return Ok(None);
     };
+    if latest.web_only || latest.user_token != loaded.user_token {
+        // Account changed while the request was in flight.
+        return Ok(None);
+    }
     latest.store_windows = Some(fresh.clone());
     session_store
         .save(&latest)
@@ -303,6 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn refused_credentials_are_remembered_after_a_restart() {
+        am_platform::secret::use_test_keyring();
         let dir = std::env::temp_dir().join(format!("am-refused-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let windows = StoreSession::new("g", "1", "windows", "143450-2,31").with_pet("pet");
@@ -327,6 +328,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_with_cookies_is_kept_as_it_is() {
+        am_platform::secret::use_test_keyring();
         let dir = std::env::temp_dir().join(format!("am-session-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let windows = StoreSession::new("g", "1", "windows", "143450-2,31")

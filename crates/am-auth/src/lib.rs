@@ -64,12 +64,12 @@ pub enum AuthError {
 
 impl From<reqwest::Error> for AuthError {
     fn from(error: reqwest::Error) -> Self {
-        AuthError::Transport(am_core::error_chain(&error))
+        AuthError::Transport(am_core::error_chain(&error.without_url()))
     }
 }
 
 /// A sign-in that has passed the password step and is waiting for a code.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PendingTwoFactor {
     /// Identity token authorising the verification step.
     pub identity_token: String,
@@ -81,8 +81,14 @@ pub struct PendingTwoFactor {
     pub sms: Option<PhoneNumber>,
 }
 
+impl std::fmt::Debug for PendingTwoFactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingTwoFactor([REDACTED])")
+    }
+}
+
 /// Completed sign-in.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SignedIn {
     pub media_user_token: String,
     pub storefront: Option<String>,
@@ -95,6 +101,12 @@ pub struct SignedIn {
     pub store_windows: Option<crate::store::StoreSession>,
     /// Non-fatal note when a fallback sign-in path was used.
     pub store_warning: Option<String>,
+}
+
+impl std::fmt::Debug for SignedIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignedIn([REDACTED])")
+    }
 }
 
 /// Maps a store channel storefront header to the two-letter catalog storefront.
@@ -171,7 +183,7 @@ pub fn catalog_storefront(storefront: Option<&str>) -> Option<String> {
 /// Client for one Apple ID sign-in attempt.
 pub struct SignIn {
     email: String,
-    password: String,
+    password: zeroize::Zeroizing<String>,
     http: reqwest::Client,
     #[allow(dead_code)]
     state: Option<srp::Client>,
@@ -222,7 +234,7 @@ impl SignIn {
         let (http, _jar) = http::client_with_jar()?;
         Ok(Self {
             email: email.into(),
-            password: password.into(),
+            password: zeroize::Zeroizing::new(password.into()),
             http,
             state: None,
             device: None,
@@ -457,7 +469,11 @@ impl SignIn {
                     Ok(login) => (login.token, Some(login.store), None),
                     Err(fast_error) => {
                         let fast_note = fast_error.to_string();
-                        match self.store_session.clone() {
+                        match self
+                            .store_session
+                            .clone()
+                            .filter(|saved| !dsid.is_empty() && saved.dsid == dsid)
+                        {
                             Some(session) => {
                                 let token = token::media_from_store_credentials(
                                     &store_http,

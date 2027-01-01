@@ -285,7 +285,8 @@ A fair question for anything that asks for your Apple password. Here is what the
 **What protects you**
 
 - **Your password goes to nobody but Apple, and never as plain text.** Sign-in uses SRP, a method that proves you know the password without sending it. The app doesn't save it.
-- **It checks who it is talking to.** Every connection has its certificate verified, so nobody on the same Wi-Fi can pose as Apple.
+- **Device authorization requires your approval.** If Apple requests authorization for the cloud library, the app shows the request. You can authorize that device or decline and sign out.
+- **GitHub update checks are disabled in this build.** The app won't poll the upstream repository or install releases from it.
 - **Two-factor authentication stays on.** Apple still asks for your code.
 - **No accounts, servers, ads or analytics of ours.** The app reports plays to Apple Music for Recently Played. Sharing with [Last.fm](#lastfm) starts only if you connect it.
 - **You can check.** The source is all here, and automatic tests run on every change for Windows and Linux.
@@ -293,7 +294,7 @@ A fair question for anything that asks for your Apple password. Here is what the
 **What you should know**
 
 - **It isn't an official app.** It relies on Apple services that aren't documented for others. They can change and break it, and using it may go against [Apple's terms](https://www.apple.com/legal/internet-services/itunes/). We can't rule out consequences for your account.
-- **Your session is stored on your computer**, in your user folder. Windows encrypts it for your user; on Linux and macOS it isn't encrypted, and only your user can read the file. Programs you run could still use it: don't sign in on a shared PC, and never share the app's data folder. Signing out from the Account page removes the session; the identifiers Apple gave to this device stay.
+- **Saved credentials require encryption.** The app uses macOS Keychain, Linux Secret Service, Windows DPAPI or Android Keystore. If secure storage is unavailable, saving fails. When upgrading, keep your keyring unlocked so the app can encrypt older files. A failed migration leaves the original file in place. Never share the app's data folder. Signing out removes the session and keeps the device profiles.
 - **Logs can contain your email address.** Look before attaching one to an issue.
 - **Only trust this repository.** The official downloads are only in its [Releases](https://github.com/cheditx/apple-music-rust/releases): an `.exe` found elsewhere isn't ours.
 

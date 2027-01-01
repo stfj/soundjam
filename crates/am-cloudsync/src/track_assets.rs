@@ -87,14 +87,8 @@ async fn update_url(context: &SgContext) -> Result<String, CloudSyncError> {
         .header("X-Dsid", &context.dsid)
         .send()
         .await
-        .map_err(|error| CloudSyncError::transport(&error))?;
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| CloudSyncError::transport(&error))?;
-    if let Ok(directory) = crate::debug_var("AM_DUMP_DIR") {
-        let _ = std::fs::write(format!("{directory}/bag.xml"), &bytes);
-    }
+        .map_err(CloudSyncError::transport)?;
+    let bytes = response.bytes().await.map_err(CloudSyncError::transport)?;
     crate::bag::LibraryBag::from_plist_bytes(&bytes)?
         .url("cloud-assets-update")
         .map(str::to_string)
@@ -183,7 +177,7 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, CloudSyncError> {
         .get(url)
         .send()
         .await
-        .map_err(|error| CloudSyncError::transport(&error))?;
+        .map_err(CloudSyncError::transport)?;
     let status = response.status();
     if !status.is_success() {
         return Err(CloudSyncError::Unexpected {
@@ -191,10 +185,7 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, CloudSyncError> {
             body: "file not downloaded".into(),
         });
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| CloudSyncError::transport(&error))?;
+    let bytes = response.bytes().await.map_err(CloudSyncError::transport)?;
     Ok(bytes.to_vec())
 }
 

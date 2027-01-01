@@ -15,10 +15,18 @@ pub(super) fn read(path: &Path) -> io::Result<Option<Profile>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    let bytes = Zeroizing::new(am_platform::secret::unprotect(bytes)?);
+    let legacy = bytes.starts_with(b"{");
+    let bytes = Zeroizing::new(if legacy {
+        bytes
+    } else {
+        am_platform::secret::unprotect(bytes)?
+    });
     let mut profile: Profile = serde_json::from_slice(&bytes)?;
     if path.with_extension("off").try_exists()? {
         profile.session.clear();
+    }
+    if legacy {
+        save(path, &profile)?;
     }
     Ok(Some(profile))
 }
@@ -68,6 +76,22 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_a_legacy_profile_migrates_it() {
+        am_platform::secret::use_test_keyring();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lastfm.dat");
+        let profile = Profile::new(
+            crate::lastfm::Keys::default(),
+            "listener".into(),
+            "secret".into(),
+        );
+        fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+        assert_eq!(read(&path).unwrap().unwrap().session, "secret");
+        assert!(am_platform::secret::is_protected(&fs::read(&path).unwrap()));
+        assert_eq!(read(&path).unwrap().unwrap().session, "secret");
+    }
 
     #[test]
     fn save_rejects_paths_without_a_parent_directory() {

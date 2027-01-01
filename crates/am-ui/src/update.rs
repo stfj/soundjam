@@ -1,6 +1,6 @@
 //! Updates from the releases on GitHub.
 //!
-//! The app asks for the latest release and, when it is newer than itself, offers to
+//! When a release repository is configured, the app asks for the latest release and offers to
 //! install it now or later, with what changed since this version. It asks again every
 //! few minutes, so that a release published while it is open is offered too. On Windows the program replaces its own file: the new
 //! one is downloaded beside it, checked against the digest GitHub gives, and put in
@@ -26,6 +26,21 @@ use crate::lang::{fill, tr};
 use crate::{App, Message, Task};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+// Opt in only after choosing a trusted "owner/repository" for this build.
+// Cargo's repository metadata identifies the source, not an update authority.
+const RELEASE_REPOSITORY: Option<&str> = None;
+
+pub(crate) fn enabled() -> bool {
+    RELEASE_REPOSITORY.is_some()
+}
+
+pub(crate) fn startup() -> Task<Message> {
+    if enabled() {
+        Task::done(Message::Update(UpdateMessage::Check { asked: false }))
+    } else {
+        Task::none()
+    }
+}
 /// How long "later" lasts.
 const LATER: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often a window left open asks again.
@@ -321,14 +336,6 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Where the releases are asked for, from the address of the repository.
-fn releases_url() -> String {
-    let repository = env!("CARGO_PKG_REPOSITORY")
-        .trim_start_matches("https://github.com/")
-        .trim_end_matches('/');
-    format!("https://api.github.com/repos/{repository}/releases")
-}
-
 async fn ask(
     client: &reqwest::Client,
     url: String,
@@ -531,6 +538,9 @@ fn postpone(folder: &Path, version: &str, now: u64) -> std::io::Result<()> {
 
 /// Removes what the last update left beside the program.
 pub fn clean_up() {
+    if !enabled() {
+        return;
+    }
     let Ok(program) = std::env::current_exe() else {
         return;
     };
@@ -577,10 +587,14 @@ impl App {
     /// Asks again in a window left open. Not while the question is on screen:
     /// it stays as it is until it is answered.
     pub(crate) fn update_due(&self) -> bool {
-        self.updater.due_at(Instant::now())
+        enabled() && self.updater.due_at(Instant::now())
     }
 
     pub(crate) fn update_updater(&mut self, message: UpdateMessage) -> Task<Message> {
+        // Gate manual checks, late replies and installs as well as the timer.
+        let Some(repository) = RELEASE_REPOSITORY else {
+            return Task::none();
+        };
         match message {
             UpdateMessage::Check { asked } => {
                 if matches!(
@@ -599,7 +613,10 @@ impl App {
                 self.updater.checked = Some(Instant::now());
                 self.updater.in_flight = true;
                 let cached = self.updater.cached.take();
-                let request = async move { check(&client()?, &releases_url(), cached).await };
+                let request = async move {
+                    let base = format!("https://api.github.com/repos/{repository}/releases");
+                    check(&client()?, &base, cached).await
+                };
                 return Task::perform(request, move |result| {
                     Message::Update(UpdateMessage::Checked { asked, result })
                 });
@@ -695,6 +712,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_repository_means_no_manual_or_background_checks() {
+        assert!(!enabled());
+        let (mut app, _) = App::new(crate::glass::preview_tests::services().await);
+        for asked in [true, false] {
+            drop(app.update_updater(UpdateMessage::Check { asked }));
+            assert!(!app.updater.in_flight);
+            assert!(app.updater.checked.is_none());
+        }
+        app.updater.checked = Some(Instant::now() - EVERY);
+        assert!(!app.update_due());
+        app.services.engine.shutdown();
+    }
 
     #[test]
     fn an_open_window_waits_five_minutes_between_checks() {

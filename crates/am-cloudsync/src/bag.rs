@@ -29,12 +29,9 @@ impl LibraryBag {
             .get(VERSIONED_BAG_URL)
             .send()
             .await
-            .map_err(|e| CloudSyncError::transport(&e))?;
+            .map_err(CloudSyncError::transport)?;
         let status = response.status();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| CloudSyncError::transport(&e))?;
+        let bytes = response.bytes().await.map_err(CloudSyncError::transport)?;
         if !status.is_success() {
             return Err(CloudSyncError::Unexpected {
                 status: status.as_u16(),

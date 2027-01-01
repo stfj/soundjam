@@ -2282,9 +2282,7 @@ pub fn run(services: Arc<Services>, link: Option<String>) -> Result<(), String> 
         initial_task,
         Task::done(Message::LoadPlaylists),
         Task::done(Message::LoadCollections),
-        Task::done(Message::Update(crate::UpdateMessage::Check {
-            asked: false,
-        })),
+        crate::update::startup(),
         link.map_or_else(Task::none, |link| Task::done(Message::OutsideLink(link))),
     ]);
     crate::links::listen(input.clone());
@@ -2462,9 +2460,7 @@ pub fn start_android_session(
         initial_task,
         Task::done(Message::LoadPlaylists),
         Task::done(Message::LoadCollections),
-        Task::done(Message::Update(crate::UpdateMessage::Check {
-            asked: false,
-        })),
+        crate::update::startup(),
         link.map_or_else(Task::none, |link| Task::done(Message::OutsideLink(link))),
     ]);
     crate::links::listen(input.clone());
@@ -2667,6 +2663,7 @@ pub(crate) mod preview_tests {
     }
 
     pub(crate) async fn services() -> Arc<Services> {
+        am_platform::secret::use_test_keyring();
         let db = am_db::Db::open_memory().await.expect("preview database");
         let apple = Arc::new(parking_lot::RwLock::new(
             None::<Arc<am_applemusic::AppleClient>>,

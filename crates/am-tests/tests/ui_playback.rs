@@ -175,6 +175,7 @@ async fn ui_playback_runs_at_real_time() {
 /// Logging out must delete the stored session, otherwise the next start resumes it.
 #[tokio::test]
 async fn logout_removes_the_session_file() {
+    am_platform::secret::use_test_keyring();
     let dir = tempfile::tempdir().expect("tempdir");
     let services = services(dir.path()).await;
     let store = services.session.clone();

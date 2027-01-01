@@ -63,6 +63,31 @@ const APPLE_ROOTS: [&[u8]; 2] = [
     include_bytes!("apple-root-ca-g3.pem"),
 ];
 
+/// Validate the initial destination as well as disabling redirects. Avoid
+/// putting the rejected URL in errors as its query string may contain a token.
+pub fn store_url(raw: &str) -> Result<reqwest::Url, AuthError> {
+    trusted_url(raw, |host| {
+        host == "itunes.apple.com" || host.ends_with(".itunes.apple.com")
+    })
+}
+
+pub fn trusted_url(
+    raw: &str,
+    allowed: impl FnOnce(&str) -> bool,
+) -> Result<reqwest::Url, AuthError> {
+    reqwest::Url::parse(raw)
+        .ok()
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+                && url.host_str().is_some_and(allowed)
+        })
+        .ok_or_else(|| AuthError::Transport("untrusted Apple service address".into()))
+}
+
 /// A client that also trusts Apple's own roots. Certificates are always checked:
 /// passwords and sessions go through here.
 pub fn builder() -> reqwest::ClientBuilder {
@@ -72,6 +97,8 @@ pub fn builder() -> reqwest::ClientBuilder {
             let root = reqwest::Certificate::from_pem(root).expect("Apple's root certificate");
             client.add_root_certificate(root)
         })
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
 }
 
 #[allow(dead_code)]
@@ -149,6 +176,22 @@ pub fn headers() -> Result<HeaderMap, AuthError> {
 #[cfg(test)]
 mod trust {
     use super::*;
+
+    #[test]
+    fn credentials_require_a_store_origin() {
+        assert!(store_url("https://buy.itunes.apple.com/authorize?xToken=ok").is_ok());
+        for raw in [
+            "http://buy.itunes.apple.com/",
+            "https://buy.itunes.apple.com.evil.example/",
+            "https://user@buy.itunes.apple.com/",
+            "https://itunes.apple.com:8080/",
+            "https://other.example/?xToken=secret",
+            "https://127.0.0.1/",
+        ] {
+            let error = store_url(raw).unwrap_err();
+            assert!(!error.to_string().contains("secret"));
+        }
+    }
 
     #[test]
     fn the_roots_are_the_ones_apple_publishes() {

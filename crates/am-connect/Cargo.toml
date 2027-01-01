@@ -29,4 +29,5 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+am-platform = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

@@ -6,9 +6,8 @@
 //! * a store profile, used for the store login, the media token and FairPlay.
 //!
 //! Both profiles are provisioned directly against Apple's machine-provisioning
-//! endpoints, with fresh hardware/selector entropy, and persisted in the same
-//! JSON shape the runtime already loads. No Python, no pre-provisioned seed and
-//! no account credentials are required for this step.
+//! endpoints. Persist the device state with the same OS-backed protection as
+//! the account session. Provisioning itself requires no account credentials.
 //!
 //! The protocol flow follows hiro's `provisioning_hardware`/`provisioning_messages`
 //! and `profile` modules (AGPL-3.0-only).
@@ -17,6 +16,7 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 use base64::Engine as _;
 use plist::{Dictionary, Value};
@@ -328,6 +328,9 @@ async fn gsa_lookup(http: &Client, headers: &HeaderMap) -> Result<(String, Strin
         .get("midFinishProvisioning")
         .and_then(Value::as_string)
         .ok_or_else(|| err("GSA lookup without midFinishProvisioning"))?;
+    for url in [start, finish] {
+        crate::http::trusted_url(url, |host| host.ends_with(".apple.com"))?;
+    }
     Ok((start.to_string(), finish.to_string()))
 }
 
@@ -443,6 +446,7 @@ async fn provision_store_profile(
     let bag_body = send(http, Method::GET, STORE_BAG_URL, &adi, None, "bag Store").await?;
     let bag = parse_plist(&bag_body)?;
     let finish_url = store_bag_finish_url(&bag)?;
+    crate::http::store_url(&finish_url)?;
     let spim = start_provisioning(http, &start_url, &control, "Store start").await?;
     let session =
         StoreProvisioningSession::new(&spim, &selector_random, &hardware, &entropy, &nonce, now)?;
@@ -503,7 +507,7 @@ fn write_profile(path: &Path, profile: &DeviceProfile) -> Result<(), AuthError> 
             "option": profile.state.option,
         },
     });
-    let text = serde_json::to_string_pretty(&text).map_err(|e| err(e.to_string()))?;
+    let text = Zeroizing::new(serde_json::to_string_pretty(&text).map_err(|e| err(e.to_string()))?);
     write_whole(path, &text).map_err(|error| io_err("writing the device profile", error))
 }
 
@@ -514,22 +518,76 @@ fn write_profile(path: &Path, profile: &DeviceProfile) -> Result<(), AuthError> 
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
+    let protected = am_platform::secret::protect(text.as_bytes().to_vec())?;
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-    tmp.write_all(text.as_bytes())?;
+    tmp.write_all(&protected)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
+/// Validate an older JSON profile before replacing it. If encryption fails,
+/// keep the original intact and do not use its credentials.
+fn read_device_file<T>(
+    path: &Path,
+    parse: impl FnOnce(&str) -> Result<T, AuthError>,
+) -> Result<T, AuthError> {
+    let bytes = std::fs::read(path).map_err(|e| io_err("reading device state", e))?;
+    let legacy = bytes.starts_with(b"{");
+    let bytes = Zeroizing::new(if legacy {
+        bytes
+    } else {
+        am_platform::secret::unprotect(bytes).map_err(|e| io_err("decrypting device state", e))?
+    });
+    let text = std::str::from_utf8(&bytes).map_err(|_| err("invalid device state"))?;
+    let value = parse(text)?;
+    if legacy {
+        write_whole(path, text).map_err(|e| io_err("encrypting device state", e))?;
+    }
+    Ok(value)
+}
+
+/// Seal even rarely used device files on upgrade. Skip absent files without
+/// provisioning a new device or asking for the key to an encrypted one.
+pub fn seal_device_files(dir: &Path) -> Result<(), AuthError> {
+    use std::io::Read as _;
+    for name in ["auth_device.json", "store_device.json", "identity.json"] {
+        let path = dir.join(name);
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_err("opening device state", e)),
+        };
+        let mut first = [0];
+        file.read_exact(&mut first)
+            .map_err(|e| io_err("reading device state", e))?;
+        drop(file);
+        if first == *b"{" {
+            if name == "identity.json" {
+                read_device_file(&path, DeviceIdentity::from_json)?;
+            } else {
+                read_device_state(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Opens the provisioned sign-in or Store profile.
+pub fn read_device_state(path: &Path) -> Result<crate::adi::State, AuthError> {
+    read_device_file(path, crate::adi::State::from_json)
+}
+
 fn load_or_create_identity(data_dir: &Path) -> Result<DeviceIdentity, AuthError> {
     let path = data_dir.join("identity.json");
-    if path.exists() {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| io_err("reading identity.json", error))?;
-        return DeviceIdentity::from_json(&text);
+    if path
+        .try_exists()
+        .map_err(|e| io_err("checking identity.json", e))?
+    {
+        return read_device_file(&path, DeviceIdentity::from_json);
     }
     let identity = DeviceIdentity::generate();
-    write_whole(&path, &identity.to_json())
+    write_whole(&path, &Zeroizing::new(identity.to_json()))
         .map_err(|error| io_err("writing identity.json", error))?;
     Ok(identity)
 }
@@ -549,7 +607,7 @@ pub fn provisioning_client() -> Result<Client, AuthError> {
 
 /// Ensures that both ADI profiles exist, provisioning any missing one.
 ///
-/// Existing files are never overwritten. The returned report tells the caller
+/// Existing profiles are reused. The returned report tells the caller
 /// whether a network provisioning step ran, so the UI/CLI can present progress
 /// or log it.
 pub async fn ensure_device_state(data_dir: &Path) -> Result<ProvisioningReport, AuthError> {
@@ -558,13 +616,19 @@ pub async fn ensure_device_state(data_dir: &Path) -> Result<ProvisioningReport, 
     let now = now_seconds();
     let mut report = ProvisioningReport::default();
     let windows_path = data_dir.join("auth_device.json");
-    if !windows_path.exists() {
+    if !windows_path
+        .try_exists()
+        .map_err(|e| io_err("checking sign-in profile", e))?
+    {
         let profile = provision_windows_profile(&client, now).await?;
         write_profile(&windows_path, &profile)?;
         report.windows_provisioned = true;
     }
     let store_path = data_dir.join("store_device.json");
-    if !store_path.exists() {
+    if !store_path
+        .try_exists()
+        .map_err(|e| io_err("checking Store profile", e))?
+    {
         let identity = load_or_create_identity(data_dir)?;
         let profile = provision_store_profile(&client, &identity, now).await?;
         write_profile(&store_path, &profile)?;
@@ -629,7 +693,29 @@ mod tests {
     }
 
     #[test]
+    fn legacy_device_profiles_are_migrated_after_validation() {
+        am_platform::secret::use_test_keyring();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth_device.json");
+        std::fs::write(&path, b"{}").unwrap();
+        assert!(read_device_state(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        std::fs::write(
+            &path,
+            br#"{"state":{"profile_data":"01","secondary":"02","encrypted_seed":"03"}}"#,
+        )
+        .unwrap();
+        seal_device_files(dir.path()).unwrap();
+        assert!(am_platform::secret::is_protected(
+            &std::fs::read(&path).unwrap()
+        ));
+        assert_eq!(read_device_state(&path).unwrap().profile_data, [1]);
+        assert_eq!(read_device_state(&path).unwrap().secondary, [2]);
+    }
+
+    #[test]
     fn a_device_file_is_moved_into_place_once_complete() {
+        am_platform::secret::use_test_keyring();
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("store_device.json");
         let before = dir.path().join("before.json");
@@ -639,7 +725,8 @@ mod tests {
 
         write_whole(&path, "new").expect("written");
 
-        assert_eq!(std::fs::read_to_string(&path).expect("new file"), "new");
+        let encrypted = std::fs::read(&path).expect("new file");
+        assert_eq!(am_platform::secret::unprotect(encrypted).unwrap(), b"new");
         assert_eq!(std::fs::read_to_string(&before).expect("old file"), "old");
         // The unfinished file is not left behind.
         assert_eq!(std::fs::read_dir(dir.path()).expect("folder").count(), 2);
@@ -647,9 +734,18 @@ mod tests {
 
     #[test]
     fn a_new_identity_is_saved_and_read_back() {
+        am_platform::secret::use_test_keyring();
         let dir = tempfile::tempdir().expect("tempdir");
         let made = load_or_create_identity(dir.path()).expect("made");
+        let path = dir.path().join("identity.json");
+        assert!(am_platform::secret::is_protected(
+            &std::fs::read(&path).unwrap()
+        ));
+        std::fs::write(&path, made.to_json()).unwrap();
         let read = load_or_create_identity(dir.path()).expect("read back");
+        assert!(am_platform::secret::is_protected(
+            &std::fs::read(&path).unwrap()
+        ));
         assert_eq!(made.to_json(), read.to_json());
     }
 

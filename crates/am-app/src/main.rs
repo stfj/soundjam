@@ -10,7 +10,7 @@
 //! The sign-in path is available headless so it can be checked without the UI:
 //!
 //! ```text
-//! apple-music-rust --login [--cookie <value> | --cookie-file <path>]
+//! apple-music-rust --login [--cookie-file <path>]
 //! apple-music-rust --whoami
 //! apple-music-rust --probe <song-id> [--seconds 2]
 //! ```
@@ -231,9 +231,16 @@ fn run() -> Result<()> {
     let guard = runtime.enter();
 
     let session_store = am_applemusic::SessionStore::new(paths.data_dir.join("session.json"));
-    if let Err(error) = session_store.seal() {
-        tracing::warn!(%error, "the saved session can't be encrypted");
+    if args.iter().any(|a| a == "--logout") {
+        session_store.clear().context("removing the session")?;
+        println!("session removed: {}", session_store.path().display());
+        return Ok(());
     }
+    session_store.seal().context(
+        "cannot encrypt the old session. Unlock your keyring and restart or use --logout to remove it",
+    )?;
+    am_auth::provision::seal_device_files(&paths.data_dir)
+        .context("cannot encrypt the device files")?;
 
     if args.iter().any(|a| a == "--login") {
         return runtime.block_on(login(&args, &config, &session_store));
@@ -247,18 +254,13 @@ fn run() -> Result<()> {
             .context("--login-password needs --email")?;
         let password = match std::env::var("AM_PASSWORD") {
             Ok(value) if !value.is_empty() => value,
-            _ => rpassword_prompt("password Apple ID: ")?,
+            _ => rpassword::prompt_password("password Apple ID: ")?,
         };
         return runtime.block_on(login_with_password(&session_store, &email, password));
     }
 
     if args.iter().any(|a| a == "--whoami") {
         return runtime.block_on(whoami(&session_store));
-    }
-    if args.iter().any(|a| a == "--logout") {
-        session_store.clear().context("removing the session")?;
-        println!("session removed: {}", session_store.path().display());
-        return Ok(());
     }
     if args.iter().any(|a| a == "--devices") {
         let mode = if args.iter().any(|a| a == "--exclusive") {
@@ -514,7 +516,10 @@ fn build_key_source(
 ) -> Result<Arc<dyn am_applemusic::KeySource>> {
     let paths = am_config::Paths::resolve()?;
     Ok(Arc::new(am_applemusic::FpsKeySource::new(
-        reqwest::Client::new(),
+        reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?,
         session.clone(),
         paths.data_dir.join("fps_cert.der"),
     )))
@@ -529,12 +534,7 @@ async fn login(
 ) -> Result<()> {
     let cookie = match cookie_argument(args)? {
         Some(value) => value,
-        None => {
-            println!("Paste the value of the `media-user-token` cookie and press Enter:");
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line)?;
-            line.trim().to_string()
-        }
+        None => rpassword::prompt_password("Apple Music media-user-token: ")?,
     };
     if cookie.is_empty() {
         bail!("no cookie given");
@@ -556,16 +556,15 @@ async fn login(
     let info = am_applemusic::account::validate(&client)
         .await
         .context("the account isn't valid")?;
-    let previous_store = store.load().and_then(|session| session.store);
     let mut session = am_applemusic::Session::new(cookie, client.credentials().developer_token);
     session.storefront = Some(info.storefront.clone());
-    session.web_only = previous_store.is_none();
-    session.store = previous_store;
+    // A new cookie carries no proof of ownership of an earlier native account.
+    session.web_only = true;
     store.save(&session)?;
 
     println!("Signed in. Storefront: {}", info.storefront);
     println!("Session saved in {}", store.path().display());
-    println!("Songs play with native FairPlay (SPC/CKC).");
+    println!("Signed in with web access only.");
     println!("Try the path with: apple-music-rust --probe <song-id>");
     Ok(())
 }
@@ -1018,18 +1017,6 @@ async fn play_file(config: &Config, path: &str, seconds: f64) -> Result<()> {
     Ok(())
 }
 
-/// Reads a line from the terminal without echoing it.
-fn rpassword_prompt(label: &str) -> Result<String> {
-    print!("{label}");
-    use std::io::Write as _;
-    std::io::stdout().flush().ok();
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .context("reading the password")?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
-}
-
 /// Full sign-in: password, optional 2FA code, token persisted.
 async fn login_with_password(
     store: &am_applemusic::SessionStore,
@@ -1049,15 +1036,8 @@ async fn login_with_password(
             report.windows_provisioned, report.store_provisioned
         );
     }
-    let state_path = auth_device_path();
-    let state_text = std::fs::read_to_string(&state_path).with_context(|| {
-        format!(
-            "a device state is needed in {} (ADI provisioning)",
-            state_path.display()
-        )
-    })?;
-    let device = am_auth::adi::State::from_json(&state_text)
-        .map_err(|e| anyhow::anyhow!("invalid device state: {e}"))?;
+    let device = am_auth::provision::read_device_state(&data_dir.join("auth_device.json"))?;
+    let store_device = am_auth::provision::read_device_state(&data_dir.join("store_device.json"))?;
     // The music token exchange needs a developer token as its assertion.
     let assertion = {
         let config = Config::default();
@@ -1069,19 +1049,9 @@ async fn login_with_password(
         .map_err(|e| anyhow::anyhow!(e.to_string()))?
         .with_device(device)
         .with_assertion(assertion);
-    // The store channel signs its requests with its own device, when that state exists.
-    if let Ok(paths) = am_config::Paths::resolve() {
-        let store_path = paths.data_dir.join("store_device.json");
-        if let Ok(text) = std::fs::read_to_string(&store_path) {
-            if let Ok(store) = am_auth::adi::State::from_json(&text) {
-                sign_in = sign_in.with_store_device(store);
-            }
-        }
-        if let Some(saved) = store.load() {
-            if let Some(store_session) = saved.store {
-                sign_in = sign_in.with_store_session(store_session);
-            }
-        }
+    sign_in = sign_in.with_store_device(store_device);
+    if let Some(saved) = store.load().and_then(|session| session.store) {
+        sign_in = sign_in.with_store_session(saved);
     }
     let outcome = sign_in
         .begin()
@@ -1098,21 +1068,22 @@ async fn login_with_password(
                 Some(phone) => println!("code sent by SMS to {} (6 digits)", phone.number),
                 None => println!("the two-factor code is needed (6 digits)"),
             }
-            let code = rpassword_prompt("code: ")?;
+            let code = rpassword::prompt_password("code: ")?;
             sign_in
                 .verify(pending, code.trim())
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
         }
     };
-    let previous_store = store.load().and_then(|session| session.store);
     let mut session = am_applemusic::Session::new(signed.media_user_token, "pending");
     session.storefront = signed
         .storefront
         .as_deref()
         .and_then(|value| am_auth::catalog_storefront(Some(value)))
         .or_else(|| signed.storefront.clone());
-    session.store = signed.store.clone().or(previous_store);
+    session.web_only = signed.store.is_none();
+    session.store = signed.store;
+    session.store_windows = signed.store_windows;
     if let Some(warning) = &signed.store_warning {
         println!("Warning: {warning}");
     }
@@ -1127,67 +1098,42 @@ async fn login_with_password(
             .unwrap_or_default(),
     )?;
     client.set_credentials(session.credentials());
-    match client.sign_in().await {
-        Ok(()) => {
-            session.developer_token = client.credentials().developer_token;
-            session.expires_at = client.credentials().expires_at.and_then(|time| {
-                time.duration_since(std::time::UNIX_EPOCH)
-                    .ok()
-                    .map(|duration| duration.as_secs())
-            });
-            match am_applemusic::account::validate(&client).await {
-                Ok(info) => {
-                    session.storefront = Some(info.storefront.clone());
-                    println!(
-                        "Account: {} (storefront {})",
-                        info.display_name.unwrap_or_default(),
-                        info.storefront
-                    );
-                }
-                Err(error) => println!("token saved, account check failed: {error}"),
-            }
-        }
-        Err(error) => println!("token saved, developer token not obtained: {error}"),
-    }
+    client
+        .sign_in()
+        .await
+        .context("cannot get the developer token")?;
+    let creds = client.credentials();
+    session.developer_token = creds.developer_token;
+    session.expires_at = creds.expires_at.and_then(|time| {
+        time.duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|duration| duration.as_secs())
+    });
+    let info = am_applemusic::account::validate(&client)
+        .await
+        .context("account validation failed")?;
+    session.storefront = Some(info.storefront);
     store.save(&session).context("saving the session")?;
     println!("signed in");
     Ok(())
 }
 
-/// Path of the GrandSlam device state used for sign-in.
-///
-/// The provisioning step writes `grandslam.json`; older setups only have `device.json`.
-fn auth_device_path() -> std::path::PathBuf {
-    let data = am_config::Paths::resolve()
-        .map(|paths| paths.data_dir)
-        .unwrap_or_default();
-    data.join("auth_device.json")
-}
-
 fn cookie_argument(args: &[String]) -> Result<Option<String>> {
-    if let Ok(value) = std::env::var("AM_COOKIE") {
-        if !value.trim().is_empty() {
-            return Ok(Some(value.trim().to_string()));
-        }
-    }
-    if let Some(index) = args.iter().position(|a| a == "--cookie") {
-        return Ok(args.get(index + 1).cloned());
+    if args.iter().any(|a| a == "--cookie") {
+        bail!("omit --cookie and use the hidden prompt to keep the token out of shell history");
     }
     if let Some(index) = args.iter().position(|a| a == "--cookie-file") {
         let path = args.get(index + 1).context("--cookie-file needs a path")?;
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {path}"))?;
-        return Ok(am_applemusic::auth::user_token_from_netscape(&text)
-            .or_else(|| am_applemusic::auth::user_token_from_cookie(&text)));
+        let token = am_applemusic::auth::user_token_from_netscape(&text)
+            .or_else(|| am_applemusic::auth::user_token_from_cookie(&text))
+            .context("no media-user-token in the specified cookie file")?;
+        return Ok(Some(token));
     }
-    for candidate in ["cookies.txt", "music.apple.com_cookies.txt"] {
-        if std::path::Path::new(candidate).is_file() {
-            let text = std::fs::read_to_string(candidate)?;
-            if let Some(token) = am_applemusic::auth::user_token_from_netscape(&text) {
-                return Ok(Some(token));
-            }
-        }
-    }
-    Ok(None)
+    Ok(std::env::var("AM_COOKIE")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty()))
 }
 
 fn init_logging(paths: &Paths) -> Result<()> {
@@ -1215,9 +1161,7 @@ USAGE:
 
 OPTIONS:
     --open <link>       open an Apple Music link, in the window already open if any
-    --login             save a session from a cookie (catalogue only; playback needs
-                        --login-password)
-    --cookie <value>    value of the media-user-token cookie
+    --login             sign in with a web cookie using a hidden prompt
     --cookie-file <f>   cookies.txt file in Netscape format
     --login-password    sign in with email and password (two-factor needed)
     --whoami            check the saved session
@@ -1246,6 +1190,12 @@ CONFIGURATION:
 #[cfg(test)]
 mod tests {
     use super::trusted_args;
+
+    #[test]
+    fn refuses_credentials_passed_in_process_arguments() {
+        let error = super::cookie_argument(&["--cookie".into(), "fake-secret".into()]).unwrap_err();
+        assert!(!error.to_string().contains("fake-secret"));
+    }
 
     #[test]
     fn a_link_brings_no_options_along() {

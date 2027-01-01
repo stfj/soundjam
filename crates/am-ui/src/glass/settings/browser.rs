@@ -245,6 +245,9 @@ fn find(query: &str) -> Vec<Hit> {
             About => &["Version", "GitHub"],
         };
         for &key in fields {
+            if key == "Updates" && !crate::update::enabled() {
+                continue;
+            }
             let synonyms = match key {
                 "Song Format" => "lossless hi-res alac aac dolby atmos format",
                 "Audio Output" => "speakers devices dac headphones",

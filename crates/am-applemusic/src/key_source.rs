@@ -85,17 +85,11 @@ impl KeySource for FpsKeySource {
             self.session.path().parent().ok_or_else(|| {
                 AppleError::KeySource("unknown data folder of the session".into())
             })?;
-        let store_text = tokio::fs::read_to_string(data_dir.join("store_device.json"))
-            .await
-            .map_err(|_| {
-                AppleError::KeySource("the Store device state is missing: sign in".into())
-            })?;
-        let store_device = am_auth::adi::State::from_json(&store_text)
-            .map_err(|error| AppleError::KeySource(format!("invalid Store state: {error}")))?;
-        let windows_device = tokio::fs::read_to_string(data_dir.join("auth_device.json"))
-            .await
-            .ok()
-            .and_then(|text| am_auth::adi::State::from_json(&text).ok());
+        let store_device =
+            am_auth::provision::read_device_state(&data_dir.join("store_device.json"))
+                .map_err(|error| AppleError::KeySource(format!("invalid Store state: {error}")))?;
+        let windows_device =
+            am_auth::provision::read_device_state(&data_dir.join("auth_device.json")).ok();
         let cert = self.certificate().await?;
         am_auth::fps::fetch_content_key(
             &self.http,
@@ -135,6 +129,7 @@ mod tests {
         let store = SessionStore::new(dir.path().join("session.json"));
         let mut session = crate::session::Session::new("user", "developer");
         session.web_only = true;
+        am_platform::secret::use_test_keyring();
         store.save(&session).expect("saved");
         let source = FpsKeySource::new(Client::new(), store, dir.path().join("cert.der"));
         let answer = source.key("1", "skd://song").await;

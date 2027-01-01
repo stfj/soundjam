@@ -160,6 +160,11 @@ impl AppleClient {
         self.creds.read().clone()
     }
 
+    /// Use the same-origin redirect policy for requests with account headers.
+    pub(crate) fn account_http(&self) -> Client {
+        self.http.clone()
+    }
+
     /// The client for the media, shared to reuse its connections.
     pub fn http_client(&self) -> Client {
         self.media_http.clone()

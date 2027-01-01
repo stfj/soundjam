@@ -75,37 +75,115 @@ pub async fn enable_cloud_library(
     genius::post_plist(http, &url, headers, &body).await
 }
 
-/// Runs the `Goto` action of a confirmation dialog of the server.
-///
-/// MZFinance dialogs (`kind` = `authorization`) have in `okButtonAction` a URL with a
-/// single-use `xToken`: the client opens it when the user confirms. Like every MZFinance
-/// request it is a POST with the request dictionary; the final answer is the AddComputer
-/// plist.
-pub async fn perform_dialog_goto(
-    http: &reqwest::Client,
-    url: &str,
-    headers: &[(String, String)],
-) -> Result<Value, CloudSyncError> {
-    let body = store_request_body();
-    genius::post_plist(http, url, headers, &body).await
+/// One server challenge, bound to the Store account and device. The URL may
+/// contain a one-use token. Keep it in memory and out of logs and UI messages.
+pub struct Authorization {
+    url: reqwest::Url,
+    account: String,
+    device: String,
+    pub message: String,
 }
 
-/// The `okButtonAction` URL of an `authorization` dialog, if there is one.
-pub fn dialog_goto_url(response: &Value) -> Option<String> {
-    let dialog = response.as_dictionary()?.get("dialog")?.as_dictionary()?;
-    if dialog.get("kind")?.as_string()? != "authorization" {
-        return None;
+impl std::fmt::Debug for Authorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Authorization([REDACTED])")
     }
-    let action = dialog.get("okButtonAction")?.as_dictionary()?;
-    if action.get("kind")?.as_string()? != "Goto" {
-        return None;
+}
+
+impl Authorization {
+    pub(crate) fn approved_url(
+        self,
+        store: &am_auth::store::StoreSession,
+    ) -> Result<reqwest::Url, CloudSyncError> {
+        if self.account.is_empty()
+            || self.device.is_empty()
+            || self.account != store.dsid
+            || self.device != store.guid
+        {
+            return Err(CloudSyncError::SignIn("account or device changed".into()));
+        }
+        Ok(self.url)
     }
-    Some(action.get("url")?.as_string()?.to_string())
+}
+
+/// A dialog always stops the caller, including when the previous prompt was
+/// approved. Never treat a new action or a malformed dialog as prior consent.
+pub fn library_reply(
+    response: &Value,
+    store: &am_auth::store::StoreSession,
+) -> Result<CloudAccountInfo, CloudSyncError> {
+    if let Some(dialog) = response.as_dictionary().and_then(|d| d.get("dialog")) {
+        let invalid = || CloudSyncError::Plist("unrecognized cloud library dialog".into());
+        let dialog = dialog.as_dictionary().ok_or_else(invalid)?;
+        let action = dialog
+            .get("okButtonAction")
+            .and_then(Value::as_dictionary)
+            .ok_or_else(invalid)?;
+        if dialog.get("kind").and_then(Value::as_string) != Some("authorization")
+            || action.get("kind").and_then(Value::as_string) != Some("Goto")
+        {
+            return Err(invalid());
+        }
+        let raw = action
+            .get("url")
+            .and_then(Value::as_string)
+            .ok_or_else(invalid)?;
+        let url = am_auth::http::trusted_url(raw, |host| {
+            host == "buy.itunes.apple.com" || host.ends_with("-buy.itunes.apple.com")
+        })?;
+        let message = ["message", "explanation"]
+            .iter()
+            .filter_map(|key| dialog.get(*key).and_then(Value::as_string))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(CloudSyncError::AuthorizationRequired(Box::new(
+            Authorization {
+                url,
+                account: store.dsid.clone(),
+                device: store.guid.clone(),
+                message,
+            },
+        )));
+    }
+    CloudAccountInfo::from_response(response)
+        .ok_or_else(|| CloudSyncError::Rejected("missing cloud library information".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authorization_is_one_use_and_bound_to_the_original_account() {
+        let store = am_auth::store::StoreSession::new("device", "account", "token", "us");
+        let reply = |url: &str| {
+            let dialog = serde_json::json!({"dialog": {
+                "kind":"authorization", "message":"Allow library access?",
+                "okButtonAction":{"kind":"Goto", "url":url}
+            }});
+            let value = plist::to_value(&dialog).unwrap();
+            library_reply(&value, &store)
+        };
+        let url = "https://buy.itunes.apple.com/approve?xToken=secret";
+        let Err(CloudSyncError::AuthorizationRequired(request)) = reply(url) else {
+            panic!("missing prompt")
+        };
+        assert_eq!(request.message, "Allow library access?");
+        assert!(!format!("{request:?}").contains("secret"));
+        assert_eq!(request.approved_url(&store).unwrap().as_str(), url);
+        let Err(CloudSyncError::AuthorizationRequired(request)) = reply(url) else {
+            panic!("second prompt skipped")
+        };
+        let other = am_auth::store::StoreSession::new("device", "other", "token", "us");
+        assert!(request.approved_url(&other).is_err());
+        for bad in [
+            "https://buy.itunes.apple.com.example/",
+            "http://buy.itunes.apple.com/",
+            "https://other.itunes.apple.com/",
+        ] {
+            assert!(matches!(reply(bad), Err(CloudSyncError::Auth(_))));
+        }
+    }
 
     #[test]
     fn store_body_has_four_keys() {

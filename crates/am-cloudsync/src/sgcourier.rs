@@ -192,33 +192,11 @@ pub(crate) async fn open_context(data_dir: &Path) -> Result<SgContext, CloudSync
 
     drop(loaded);
 
-    let mut store = crate::session::refresh_saved_session(data_dir)
+    let store = crate::session::refresh_saved_session(data_dir)
         .await?
         .ok_or_else(|| CloudSyncError::SignIn("no saved sign-in".into()))?;
 
-    // Debug: cookie and token taken from files, for A/B tests.
-    if let Ok(path) = crate::debug_var("AM_COOKIE_FILE") {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            store.cookie = Some(text.trim().to_string());
-
-            eprintln!("[sgcourier] cookies taken from {path}");
-        }
-    }
-
-    if let Ok(path) = crate::debug_var("AM_TOKEN_FILE") {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            store.password_token = text.trim().to_string();
-
-            eprintln!("[sgcourier] token taken from {path}");
-        }
-    }
-
-    let read_state = |name: &str| -> Result<State, CloudSyncError> {
-        let text = std::fs::read_to_string(data_dir.join(name))
-            .map_err(|e| CloudSyncError::Bag(format!("{name} can't be read: {e}")))?;
-
-        State::from_json(&text).map_err(|e| CloudSyncError::Bag(format!("{name} is invalid: {e}")))
-    };
+    let read_state = |name: &str| am_auth::provision::read_device_state(&data_dir.join(name));
 
     let device = read_state("auth_device.json")?;
 
@@ -412,55 +390,22 @@ async fn post_gzip_with_headers(
         }
     }
 
-    let mut request = context.http.post(url).body(gzipped);
+    let mut request = context
+        .http
+        .post(am_auth::http::store_url(url)?)
+        .body(gzipped);
 
     request = request.header("Content-Encoding", "gzip");
 
-    let mut dump_headers = String::new();
-
-    for (name, value) in headers.drain(..) {
-        dump_headers.push_str(&format!("{name}: {value}\r\n"));
-
+    for (name, value) in headers {
         request = request.header(name, value);
     }
 
-    if let Ok(dump_path) = crate::debug_var("AM_DUMP_REQ") {
-        let mut content = format!("POST {url}\r\n\r\n{dump_headers}\r\n").into_bytes();
-
-        content.extend_from_slice(b"\r\n=== BODY XML ===\r\n");
-
-        content.extend_from_slice(&xml);
-
-        let _ = std::fs::write(&dump_path, content);
-    }
-    if let Ok(dir) = crate::debug_var("AM_DUMP_DIR") {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNT.fetch_add(1, Ordering::SeqCst);
-        let mut content = format!("POST {url}\r\n\r\n{dump_headers}\r\n").into_bytes();
-        content.extend_from_slice(b"\r\n=== BODY XML ===\r\n");
-        content.extend_from_slice(&xml);
-        let _ = std::fs::write(format!("{dir}/{n:04}.txt"), content);
-    }
-
-    let response = request
-        .send()
-        .await
-        .map_err(|e| CloudSyncError::transport(&e))?;
+    let response = request.send().await.map_err(CloudSyncError::transport)?;
 
     let status = response.status();
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| CloudSyncError::transport(&e))?;
-
-    if let Ok(dir) = crate::debug_var("AM_DUMP_DIR") {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static RCOUNT: AtomicUsize = AtomicUsize::new(0);
-        let n = RCOUNT.fetch_add(1, Ordering::SeqCst);
-        let _ = std::fs::write(format!("{dir}/resp_{n:04}.bin"), &bytes);
-    }
+    let bytes = response.bytes().await.map_err(CloudSyncError::transport)?;
 
     if !status.is_success() {
         return Err(CloudSyncError::Unexpected {
@@ -545,20 +490,12 @@ async fn should_pre_fingerprint(context: &SgContext) -> Option<String> {
 
                 tracing::info!(%status, "shouldPreFingerprint");
 
-                dbg!("[shouldPreFingerprint] http {status}: {text}");
-
-                // The next calls use the `url` (of updateLibrary) and the `cuid` that
-                // shouldPreFingerprint returned.
                 let parsed = plist::Value::from_reader_xml(text.as_bytes()).ok()?;
-                let upload_url = vstr(&parsed, "url").map(|s| s.to_string());
-                if let Some(cuid) = vstr(&parsed, "cuid") {
-                    dbg!("[shouldPreFingerprint] cuid={cuid}");
-                }
-                upload_url
+                vstr(&parsed, "url")
             }
 
             Err(error) => {
-                dbg!("[shouldPreFingerprint] error: {error}");
+                dbg!("[shouldPreFingerprint] error: {}", error.without_url());
                 None
             }
         }
@@ -582,11 +519,6 @@ async fn request_cloud_library_update(
     let url = format!("{GENIUS_BASE}/WebObjects/UCGovernor.woa/wa/requestCloudLibraryUpdate");
 
     let response = post_gzip(context, &url, &body, true).await?;
-
-    dbg!(
-        "[rclu] answer: {}",
-        preview(&response).chars().take(1200).collect::<String>()
-    );
 
     let status = vint(&response, "status").unwrap_or(-1);
 
@@ -628,12 +560,6 @@ async fn send_library_update(
         "tracks".into(),
         Value::Array(vec![track_dictionary(track)?]),
     );
-
-    if let Ok(dump_path) = crate::debug_var("AM_DUMP_REQ") {
-        if let Ok(xml) = crate::genius::to_xml(&body) {
-            let _ = std::fs::write(format!("{dump_path}.library"), xml);
-        }
-    }
 
     let response = post_gzip(context, upload_url, &body, true).await?;
 
@@ -1280,11 +1206,6 @@ async fn run_work_loop(
         if all_work_completed(&response) {
             completed = true;
         }
-        if let Ok(dump_path) = crate::debug_var("AM_DUMP_REQ") {
-            if let Ok(xml) = crate::genius::to_xml(&body) {
-                let _ = std::fs::write(format!("{dump_path}.upresponses"), xml);
-            }
-        }
 
         // No poll in between when the answer already holds prepare-track: go straight to
         // the report that prepares the song.
@@ -1481,7 +1402,12 @@ async fn execute_presigned(
 
     let mut request = context
         .http
-        .request(operation.method, &operation.endpoint)
+        .request(
+            operation.method,
+            am_auth::http::trusted_url(&operation.endpoint, |host| {
+                host.ends_with(".blobstore.apple.com")
+            })?,
+        )
         .body(operation.body.clone());
     for (name, value) in operation.headers {
         request = request.header(name, value);
@@ -1492,10 +1418,7 @@ async fn execute_presigned(
         total: operation.body.len() as u64,
     });
 
-    let response = request
-        .send()
-        .await
-        .map_err(|e| CloudSyncError::transport(&e))?;
+    let response = request.send().await.map_err(CloudSyncError::transport)?;
     let status = response.status().as_u16();
 
     if !(200..300).contains(&status) {
@@ -1956,13 +1879,6 @@ pub async fn upload_track(
 
     let context = open_context(data_dir).await?;
 
-    dbg!(
-        "[ctx] cuid={} troveid={:?} dsid={}",
-        context.cuid,
-        context.troveid,
-        context.dsid
-    );
-
     let spf_url = should_pre_fingerprint(&context).await;
 
     // 3: opens the cloud session (num-tracks = 1).
@@ -1972,12 +1888,7 @@ pub async fn upload_track(
         crate::debug_var("AM_RESUME_UPLOAD_URL"),
         crate::debug_var("AM_RESUME_UPDATE_ID"),
     ) {
-        (Ok(u), Ok(id)) => {
-            dbg!("[resume] update open {id}");
-
-            (u, id)
-        }
-
+        (Ok(u), Ok(id)) => (u, id),
         _ => {
             // The real client uses the updateLibrary URL returned by
             // shouldPreFingerprint (with the cuid and update-id of the session prepared
@@ -1986,16 +1897,12 @@ pub async fn upload_track(
             if let Some(u) = spf_url {
                 let id = query_param(&u, "update-id").unwrap_or_default();
 
-                dbg!("[shouldPreFingerprint] using url={u} update-id={id}");
-
                 (u, id)
             } else {
                 request_cloud_library_update(&context, 1).await?
             }
         }
     };
-
-    dbg!("[update] url={upload_url} update-id={update_id}");
 
     tracing::info!("cloud session open");
 

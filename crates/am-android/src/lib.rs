@@ -86,6 +86,11 @@ fn init_state() -> Result<AndroidState> {
     let _guard = runtime.enter();
 
     let session_store = am_applemusic::SessionStore::new(paths.data_dir.join("session.json"));
+    session_store
+        .seal()
+        .context("cannot encrypt the old session")?;
+    am_auth::provision::seal_device_files(&paths.data_dir)
+        .context("cannot encrypt the device files")?;
     let db = runtime.block_on(Db::open(&paths.data_dir.join("library.sqlite")))?;
     let session = session_store.load();
     let storefront = session
@@ -116,7 +121,10 @@ fn init_state() -> Result<AndroidState> {
     });
 
     let key_source = Arc::new(am_applemusic::FpsKeySource::new(
-        reqwest::Client::new(),
+        reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?,
         session_store.clone(),
         paths.data_dir.join("fps_cert.der"),
     ));

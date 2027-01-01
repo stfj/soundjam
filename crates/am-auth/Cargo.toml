@@ -7,12 +7,14 @@ license.workspace = true
 description = "Apple ID sign-in (SRP-6a + 2FA) and media-user-token exchange."
 
 [dev-dependencies]
+am-platform = { workspace = true, features = ["test-support"] }
 sha1 = "0.10"
 aes = "0.8"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [dependencies]
 am-core.workspace = true
+am-platform.workspace = true
 am-fps.workspace = true
 base64.workspace = true
 num-bigint.workspace = true

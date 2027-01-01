@@ -48,8 +48,14 @@ pub fn http_client() -> Result<reqwest::Client, CloudSyncError> {
 /// and then keep the cookies of the answers.
 pub fn http_client_with_jar(
 ) -> Result<(reqwest::Client, std::sync::Arc<reqwest::cookie::Jar>), CloudSyncError> {
+    with_jar(am_auth::http::builder())
+}
+
+fn with_jar(
+    builder: reqwest::ClientBuilder,
+) -> Result<(reqwest::Client, std::sync::Arc<reqwest::cookie::Jar>), CloudSyncError> {
     let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
-    let client = am_auth::http::builder()
+    let client = builder
         .cookie_provider(jar.clone())
         .build()
         .map_err(|e| CloudSyncError::Transport(format!("client HTTP: {e}")))?;
@@ -58,7 +64,7 @@ pub fn http_client_with_jar(
 
 #[cfg(test)]
 mod tests {
-    use super::http_client_with_jar;
+    use super::with_jar;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -95,7 +101,8 @@ mod tests {
             requests
         });
 
-        let (client, jar) = http_client_with_jar().expect("HTTP client");
+        let (client, jar) =
+            with_jar(am_auth::http::builder().https_only(false).no_proxy()).expect("HTTP client");
         let url = reqwest::Url::parse(&format!("http://{address}/")).expect("test URL");
         jar.add_cookie_str("saved=present; Path=/", &url);
 

@@ -404,7 +404,9 @@ impl GlassApp {
                     ) {
                         self.send(Message::ToggleResume);
                     }
-                    self.update_setting(ui, app);
+                    if crate::update::enabled() {
+                        self.update_setting(ui, app);
+                    }
                 });
                 self.tray_settings(ui, &app.config());
                 #[cfg(windows)]

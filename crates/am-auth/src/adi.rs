@@ -570,6 +570,9 @@ impl State {
                 .get(key)
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| bad("missing field"))?;
+            if raw.len() % 2 != 0 || !raw.is_ascii() {
+                return Err(bad("hex"));
+            }
             (0..raw.len())
                 .step_by(2)
                 .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).map_err(|_| bad("hex")))

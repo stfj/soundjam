@@ -1,11 +1,8 @@
 //! Persisted session.
 //!
 //! A session is the developer token plus the account cookie, stored together so a
-//! restart does not ask for the cookie again. The file lives in the app data directory
-//! and only its owner can read it: Windows encrypts it for the current user, the other
-//! systems give it owner-only permissions.
-//!
-//! Secrets are never logged: [`Session::redacted`] is what diagnostics print.
+//! restart does not ask for the cookie again. New saves require OS-backed encryption.
+//! Legacy JSON must be encrypted successfully before its credentials can be used.
 
 use std::fmt;
 use std::io::Write as _;
@@ -99,16 +96,10 @@ impl Session {
     /// Copy safe to print.
     pub fn redacted(&self) -> String {
         format!(
-            "user_token={}… dev_token={}… storefront={}",
-            first(&self.user_token, 8),
-            first(&self.developer_token, 8),
+            "user_token=[REDACTED] dev_token=[REDACTED] storefront={}",
             self.storefront.as_deref().unwrap_or("-")
         )
     }
-}
-
-fn first(value: &str, count: usize) -> String {
-    value.chars().take(count).collect()
 }
 
 /// Session file on disk.
@@ -128,35 +119,33 @@ impl SessionStore {
 
     pub fn load(&self) -> Option<Session> {
         let bytes = std::fs::read(&self.path).ok()?;
-        let bytes = if is_plain(&bytes) {
-            Zeroizing::new(bytes)
-        } else {
-            let clear = am_platform::secret::unprotect(bytes)
-                .inspect_err(|error| tracing::warn!(%error, "the saved session can't be read"))
-                .ok()?;
-            Zeroizing::new(clear)
-        };
-        serde_json::from_slice(&bytes).ok()
+        self.decode(bytes)
+            .inspect_err(|error| tracing::warn!(%error, "the saved session can't be read securely"))
+            .ok()
     }
 
-    /// Encrypts a session saved in clear by an earlier version. Called at the start,
-    /// before anything else can save a newer one.
-    pub fn seal(&self) -> Result<()> {
-        if std::fs::read(&self.path).is_ok_and(|bytes| is_plain(&bytes)) {
-            if let Some(session) = self.load() {
-                let plain =
-                    Zeroizing::new(serde_json::to_vec_pretty(&session).map_err(AppleError::from)?);
-                let protected = am_platform::secret::protect(plain.to_vec())?;
-                if am_platform::secret::is_protected(&protected) {
-                    let dir = self.path.parent().unwrap_or(Path::new("."));
-                    std::fs::create_dir_all(dir)?;
-                    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-                    tmp.write_all(&protected)?;
-                    tmp.persist(&self.path).map_err(|error| error.error)?;
-                }
-            }
+    fn decode(&self, bytes: Vec<u8>) -> Result<Session> {
+        let legacy = is_plain(&bytes);
+        let clear = Zeroizing::new(if legacy {
+            bytes
+        } else {
+            am_platform::secret::unprotect(bytes)?
+        });
+        let session = serde_json::from_slice(&clear)?;
+        if legacy {
+            self.save(&session)?;
         }
-        Ok(())
+        Ok(session)
+    }
+
+    /// Migrate old files on startup, surfacing a locked keyring to the caller.
+    pub fn seal(&self) -> Result<()> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) if is_plain(&bytes) => self.decode(bytes).map(|_| ()),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn save(&self, session: &Session) -> Result<()> {
@@ -190,6 +179,7 @@ mod tests {
     use super::*;
 
     fn session() -> Session {
+        am_platform::secret::use_test_keyring();
         Session::new("media-token-value", "a.b.c")
     }
 
@@ -198,20 +188,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = SessionStore::new(dir.path().join("session.json"));
         store.save(&session()).expect("save");
+        let saved = std::fs::read(store.path()).unwrap();
+        assert!(am_platform::secret::is_protected(&saved));
+        assert!(!saved
+            .windows(b"media-token-value".len())
+            .any(|s| s == b"media-token-value"));
         let loaded = store.load().expect("load");
         assert_eq!(loaded.user_token, "media-token-value");
         store.clear().expect("clear");
         assert!(store.load().is_none());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_session_in_clear_is_read_and_then_encrypted() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = SessionStore::new(dir.path().join("session.json"));
         std::fs::write(store.path(), serde_json::to_vec(&session()).unwrap()).unwrap();
-        assert_eq!(store.load(), Some(session()));
-
         store.seal().expect("seal");
         let saved = std::fs::read(store.path()).unwrap();
         let secret = b"media-token-value";
@@ -241,10 +233,10 @@ mod tests {
     }
 
     #[test]
-    fn redaction_hides_most_of_the_secret() {
+    fn redaction_hides_both_tokens() {
         let text = session().redacted();
-        assert!(text.contains("media-to…"), "{text}");
-        assert!(!text.contains("media-token-value"));
+        assert!(!text.contains("media-to"), "{text}");
+        assert_eq!(text.matches("[REDACTED]").count(), 2);
     }
 
     #[test]

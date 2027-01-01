@@ -46,9 +46,10 @@ Francisco there or on the system, `crates/am-ui/src/apple_fonts.rs` takes it fro
 | File or folder | Content |
 |---|---|
 | `config.toml` | settings |
-| `session.json` and the device files | credentials and device state, kept on this computer only; the session is encrypted for the user (DPAPI on Windows, a key in the Keychain or in the Secret Service elsewhere, when there is one) |
+| `session.json`, `auth_device.json`, `store_device.json`, `identity.json` | encrypted account session and device profiles |
+| `connect-key.dat` | encrypted private key for paired devices |
 | `ui-state.json` | window, page, queue, position, shuffle and repeat |
-| `lastfm.dat` | optional Last.fm registration, session, preferences and pending scrobbles |
+| `lastfm.dat` | encrypted Last.fm registration, session, preferences and pending scrobbles |
 | `tokens/`, `artwork/`, `logs/` | caches and logs |
 | SQLite database | library, history, favourites and song analysis |
 
@@ -66,32 +67,28 @@ You need Xcode with its tvOS components and Rust from [rustup](https://rustup.rs
   *Window > Devices and Simulators*, choose it and press Run. With a free Apple ID the app stops
   opening after 7 days and has to be installed again.
 
-What differs from the computers: files live in the caches, which tvOS may empty while the app is
-closed (you would sign in again); there are no music videos, moving covers, clipboard or updates
-from inside the app. `vendor/` holds local copies of the libraries that leave tvOS out.
+tvOS has no secure credential storage backend in this build, so account sign-in cannot
+complete. tvOS may empty the app's caches while the app is closed. Music videos, moving covers,
+the clipboard and in-app updates are unavailable. `vendor/` holds local copies of libraries
+that leave tvOS out.
 
 ## Updates
 
-At start, and every five minutes, `crates/am-ui/src/update.rs` asks GitHub for the latest release of
-the repository named in `Cargo.toml`. A newer version is offered with *Install Now* or *Remind Me
-Later* (a day; a later version asks again at once). The button in the settings asks on demand.
-
-- On Windows the program downloads `apple-music-rust-windows-<arch>.exe` beside itself, checks it
-  against the SHA-256 digest GitHub gives, takes the place of the running file and restarts. On
-  Linux and macOS the page of the release is opened.
-- Only the program file changes: settings, database, session, logs and downloads are left alone.
-- The releases must be public, because the app carries no token.
-- To publish one, raise `version` in `Cargo.toml` and push a tag `v<version>`.
+GitHub update checks and installation are disabled. Changing Cargo metadata or Git remotes
+does not enable them. To opt into releases from a future fork, set `RELEASE_REPOSITORY` in
+`crates/am-ui/src/update.rs` to `Some("owner/repository")` and update the disabled-updater
+test. Choose a trusted public repository. Enabling the updater allows Windows builds to
+replace the executable with release assets from that repository. macOS and Linux open the
+release page.
 
 ## Command line
 
 | Option | What it does |
 |---|---|
 | `--open <link>` | opens an Apple Music link, in the window already open if there is one |
-| `--login` | saves a session from a cookie; enough for the catalogue, not for playback |
-| `--cookie <value>` | the value of the `media-user-token` cookie |
-| `--cookie-file <file>` | a `cookies.txt` file in Netscape format |
-| `--login-password` | signs in with email and password, with two-factor codes |
+| `--login` | prompts for the Apple Music cookie without echo and saves a web-only session |
+| `--cookie-file <file>` | explicitly reads a cookie file for `--login`. The app leaves this file untouched |
+| `--login-password` | prompts for password and two-factor codes without echo |
 | `--email <email>` | the email for `--login-password` |
 | `--whoami`, `--logout` | checks or deletes the saved session |
 | `--devices` | lists the audio outputs and the formats they declare |
@@ -335,8 +332,8 @@ or local sharing removes the corresponding pending plays after confirmation. **D
 or signing out of Apple Music clears the local connection, preferences, exclusions, counts and
 queue. Last.fm history is unchanged.
 
-Windows protects the file with the current user’s DPAPI key. macOS and Linux encrypt it with a key
-in the Keychain or in the Secret Service; without one, it is an owner-only file (mode 0600). The registration saved after approval includes the shared secret, even when
+Saving requires the same OS-backed encryption as Apple Music sign-in.
+The registration saved after approval includes the shared secret, even when
 supplied in the environment. Never share this file. An empty `lastfm.off` marker requests
 fresh authorization if a failed save or sign-out leaves an older connection on disk.
 
@@ -442,10 +439,19 @@ ratings and history under `/v1/me`. Lists are paged through `next`. `songs` and
 `library-songs` are different types: a song uploaded by the user only has a library ID.
 A `401` renews the token once, `429` and `5xx` back off, `404` isn't retried.
 
-**Sign-in** (`am-auth`). Email and password go only to Apple, through SRP and with two-factor
-codes. The session is stored on this computer, readable by its owner only on Unix and with the
-permissions of the user's folder on Windows. It is renewed only when Apple's server refuses
-it, because the tokens that renew it work once.
+**Sign-in** (`am-auth`). Apple sign-in uses SRP and two-factor codes. The app asks for
+consent before following a cloud library authorization prompt. An approval applies once to
+the requesting account and device. Signing in with a cookie discards previous native Store
+credentials. The CLI rejects `--cookie` and never searches the working directory for cookies.
+Prefer the hidden prompts over setting `AM_PASSWORD` or `AM_COOKIE` in your environment.
+
+**Credential storage.** Debug and release builds require macOS Keychain, Linux Secret Service,
+Windows DPAPI or Android Keystore. On startup the app encrypts legacy session and device files.
+Last.fm and Connect migrate old files when opened. A failed migration preserves the original
+file and blocks use of its contents. Unlock the keyring and restart to retry. The desktop
+`--logout` command can remove the session even when decryption is unavailable. Older builds
+may be unable to read migrated files. Tests use an explicitly selected in-memory keyring
+on macOS and Linux.
 
 **Streaming** (`am-applemusic`, `am-fps`). HLS with fragmented MP4, read by byte range. Library
 songs that aren't in the catalogue go through `webPlayback`.

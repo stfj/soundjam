@@ -12,6 +12,7 @@ struct Device {
 }
 
 async fn device(dir: &tempfile::TempDir) -> Device {
+    am_platform::secret::use_test_keyring();
     let config = ConnectConfig {
         data_dir: dir.path().into(),
         device_name: "Device".into(),

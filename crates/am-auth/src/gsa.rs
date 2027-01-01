@@ -142,6 +142,13 @@ pub fn trusted_phones(page: &str) -> Vec<PhoneNumber> {
         .collect()
 }
 
+fn sensitive_header(value: &str) -> Result<reqwest::header::HeaderValue, AuthError> {
+    let mut header = reqwest::header::HeaderValue::from_str(value)
+        .map_err(|_| AuthError::Unexpected(200, "invalid verification header".into()))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 /// Headers of the calls that are authorised by the identity token.
 fn second_factor_headers(
     state: &crate::adi::State,
@@ -151,11 +158,7 @@ fn second_factor_headers(
     use reqwest::header::{HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
     let mut request = headers();
     anisette(&mut request, state, now);
-    request.insert(
-        "X-Apple-Identity-Token",
-        HeaderValue::from_str(identity_token)
-            .map_err(|_| AuthError::Unexpected(200, "identity token".into()))?,
-    );
+    request.insert("X-Apple-Identity-Token", sensitive_header(identity_token)?);
     request.insert(
         "X-Apple-App-Info",
         HeaderValue::from_static("com.apple.gs.xcode.auth"),
@@ -256,6 +259,10 @@ const LOCKED: i64 = -20209;
 /// Pauses before asking again.
 const NOT_NOW_PAUSES: [u64; 2] = [4, 10];
 
+fn verification_url(url: &str) -> Result<reqwest::Url, AuthError> {
+    crate::http::trusted_url(url, |host| host == "gsa.apple.com")
+}
+
 /// Submits the six digit trusted-device code, as the Windows client does.
 pub async fn submit_code(
     http: &reqwest::Client,
@@ -265,30 +272,13 @@ pub async fn submit_code(
     identity_token: &str,
     code: &str,
 ) -> Result<(), AuthError> {
-    let mut request = headers();
-    anisette(&mut request, state, now);
+    let url = verification_url(url)?;
+    let mut request = second_factor_headers(state, now, identity_token)?;
     request.insert(
-        "X-Apple-Identity-Token",
-        reqwest::header::HeaderValue::from_str(identity_token)
-            .map_err(|_| AuthError::Unexpected(200, "identity token".into()))?,
+        reqwest::header::CONTENT_TYPE,
+        reqwest::header::HeaderValue::from_static("text/x-xml-plist"),
     );
-    request.insert(
-        "X-Apple-App-Info",
-        reqwest::header::HeaderValue::from_static("com.apple.gs.xcode.auth"),
-    );
-    request.insert(
-        reqwest::header::USER_AGENT,
-        reqwest::header::HeaderValue::from_static("Xcode"),
-    );
-    request.insert(
-        "X-Xcode-Version",
-        reqwest::header::HeaderValue::from_static("27.2 (27B52)"),
-    );
-    request.insert(
-        "security-code",
-        reqwest::header::HeaderValue::from_str(code)
-            .map_err(|_| AuthError::Unexpected(200, "code".into()))?,
-    );
+    request.insert("security-code", sensitive_header(code)?);
     request.insert(
         reqwest::header::ACCEPT,
         reqwest::header::HeaderValue::from_static("text/x-xml-plist"),
@@ -905,6 +895,20 @@ async fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_factor_credentials_are_private_and_only_sent_to_grandslam() {
+        assert!(verification_url("https://gsa.apple.com/auth/verify").is_ok());
+        for url in [
+            "https://gsa.apple.com.example/",
+            "https://other.apple.com/",
+            "http://gsa.apple.com/",
+        ] {
+            assert!(verification_url(url).is_err());
+        }
+        let token = sensitive_header("private-token").unwrap();
+        assert!(!format!("{token:?}").contains("private-token"));
+    }
 
     #[test]
     fn a_server_that_is_down_is_not_shown_as_a_web_page() {

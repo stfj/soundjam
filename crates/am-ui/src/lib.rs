@@ -96,6 +96,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use zeroize::Zeroize;
 
 use am_audio::{Engine, Event, PathReport, Transport};
 use am_catalog::{Catalog, LibraryAlbum, SearchResults};
@@ -400,6 +401,29 @@ pub enum Repeat {
     One,
 }
 
+/// Sign-in fields travel through the UI queue. Keep them out of diagnostics
+/// and wipe unused copies when a queued message is dropped.
+#[derive(Clone)]
+pub struct SignInInput(zeroize::Zeroizing<String>);
+
+impl From<String> for SignInInput {
+    fn from(text: String) -> Self {
+        Self(zeroize::Zeroizing::new(text))
+    }
+}
+
+impl SignInInput {
+    fn into_text(mut self) -> String {
+        std::mem::take(&mut *self.0)
+    }
+}
+
+impl std::fmt::Debug for SignInInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Navigate(Screen),
@@ -552,10 +576,12 @@ pub enum Message {
     },
     /// Connect to the library again, after a failure.
     RetryLibraryLink,
+    /// Consent to the specific pending cloud authorization, once.
+    ApproveLibrary(u64),
     /// Give up on the saved credentials and ask for new ones.
     SignInAgain,
     /// The `media-user-token` of a sign-in on the web: the temporary way in.
-    ConnectWeb(String),
+    ConnectWeb(SignInInput),
     AccountSyncLoaded {
         generation: u64,
         result: Result<AccountSyncSnapshot, String>,
@@ -830,8 +856,8 @@ pub enum Message {
     LoadArtwork(Artwork),
     OpenAccount,
     LoginEmailChanged(String),
-    LoginPasswordChanged(String),
-    LoginCodeChanged(String),
+    LoginPasswordChanged(SignInInput),
+    LoginCodeChanged(SignInInput),
     LoginSubmit,
     LoginStarted(Result<am_auth::Outcome, String>),
     LoginCodeSubmit,
@@ -1154,6 +1180,7 @@ pub(crate) enum LibraryLink {
     Ready,
     /// Apple refuses the saved credentials: only the user can help.
     SignInNeeded,
+    AuthorizationRequired,
     /// Apple's servers are overloaded, as they can be right after a sign-in.
     /// The app opens anyway while it is tried again: so many times until now.
     Delayed(u32),
@@ -1163,7 +1190,10 @@ pub(crate) enum LibraryLink {
 
 impl LibraryLink {
     pub(crate) fn blocked(self) -> bool {
-        matches!(self, Self::SignInNeeded | Self::Unreachable)
+        matches!(
+            self,
+            Self::SignInNeeded | Self::Unreachable | Self::AuthorizationRequired
+        )
     }
 
     /// The state after a failed connection. A library that has answered once
@@ -1181,6 +1211,7 @@ impl LibraryLink {
 
 /// Why a step of the change listener failed.
 struct WatchFailure {
+    authorization: Option<Box<am_cloudsync::account::Authorization>>,
     reason: String,
     needs_sign_in: bool,
     busy: bool,
@@ -1384,6 +1415,7 @@ pub struct App {
     last_pins_sync: Option<std::time::Instant>,
     /// Listens for library changes made by other clients (DAAP long-poll).
     daap_watcher: Option<am_cloudsync::daap::DaapWatcher>,
+    library_authorization: Option<Box<am_cloudsync::account::Authorization>>,
     daap_watch_running: bool,
     /// The listener answered correctly the last time: periodic polling is off.
     daap_watch_healthy: bool,
@@ -1730,6 +1762,7 @@ impl App {
             blocked_pages: 0,
             last_pins_sync: None,
             daap_watcher: Some(am_cloudsync::daap::DaapWatcher::new()),
+            library_authorization: None,
             daap_watch_running: false,
             daap_watch_healthy: false,
             daap_watch_retry_at: None,
@@ -2291,6 +2324,7 @@ impl App {
     /// Starts the next step of the library change listener, if it is idle.
     fn start_daap_watch(&mut self) -> Option<Task<Message>> {
         if self.daap_watch_running
+            || self.library_authorization.is_some()
             || self.web_only()
             || self.services.apple.read().is_none()
             || self.library_link == LibraryLink::SignInNeeded
@@ -2322,12 +2356,19 @@ impl App {
                             reason: error.to_string(),
                             needs_sign_in: error.needs_sign_in(),
                             busy: error.is_busy(),
+                            authorization: match error {
+                                am_cloudsync::CloudSyncError::AuthorizationRequired(request) => {
+                                    Some(request)
+                                }
+                                _ => None,
+                            },
                         }),
                     ),
                     Err(_) => (
                         am_cloudsync::daap::DaapWatcher::new(),
                         Err(WatchFailure {
                             reason: tr("no answer in time").into(),
+                            authorization: None,
                             needs_sign_in: false,
                             busy: false,
                         }),
@@ -2347,6 +2388,7 @@ impl App {
         self.sync_refusals = Default::default();
         self.daap_watch_generation += 1;
         self.daap_watcher = Some(am_cloudsync::daap::DaapWatcher::new());
+        self.library_authorization = None;
         self.daap_watch_running = false;
         self.daap_watch_healthy = false;
         self.daap_watch_retry_at = None;
@@ -2949,12 +2991,34 @@ impl App {
             }
             Message::OpenLibraryPage => return self.open_library_page(),
             Message::LibraryListRead(read) => return self.library_list_read(*read),
+            Message::ApproveLibrary(generation) => {
+                if generation != self.daap_watch_generation
+                    || self.library_link != LibraryLink::AuthorizationRequired
+                {
+                    return Task::none();
+                }
+                let (Some(watcher), Some(request)) = (
+                    self.daap_watcher.as_mut(),
+                    self.library_authorization.take(),
+                ) else {
+                    return Task::none();
+                };
+                watcher.approve(*request);
+                self.daap_watch_generation += 1;
+                self.library_link = LibraryLink::Checking;
+                self.daap_watch_retry_at = None;
+                return self.start_daap_watch().unwrap_or_else(Task::none);
+            }
             Message::RetryLibraryLink => {
+                if self.library_authorization.is_some() {
+                    return Task::none();
+                }
                 self.library_link = self.unchecked_link();
                 self.daap_watch_retry_at = None;
                 return self.start_daap_watch().unwrap_or_else(Task::none);
             }
             Message::SignInAgain => {
+                self.library_authorization = None;
                 self.library_link = LibraryLink::SignInNeeded;
                 self.silence_if_closed();
             }
@@ -3022,6 +3086,17 @@ impl App {
                         self.daap_watch_healthy = true;
                     }
                     Err(WatchFailure {
+                        authorization: Some(request),
+                        ..
+                    }) => {
+                        self.daap_watch_healthy = false;
+                        self.library_authorization = Some(request);
+                        self.library_link = LibraryLink::AuthorizationRequired;
+                        self.video.open = None;
+                        self.silence_if_closed();
+                    }
+                    Err(WatchFailure {
+                        authorization: None,
                         reason,
                         needs_sign_in,
                         busy,
@@ -4459,7 +4534,8 @@ impl App {
                 return self.navigate(Screen::Account);
             }
             Message::ConnectWeb(token) => {
-                self.cookie_input = token;
+                self.cookie_input.zeroize();
+                self.cookie_input = token.into_text();
                 self.web_connect = true;
                 self.error = None;
                 return Task::done(Message::ConnectAccount);
@@ -4469,6 +4545,7 @@ impl App {
                 let pending_store = self.pending_store.take();
                 let pending_store_windows = self.pending_store_windows.take();
                 let cookie = self.cookie_input.trim().to_string();
+                self.cookie_input.zeroize();
                 if cookie.is_empty() {
                     self.account_busy = false;
                     self.error = Some("paste the value of the media-user-token cookie".into());
@@ -4477,13 +4554,6 @@ impl App {
                 let config = self.config();
                 let storefront = self.services.storefront.lock().clone();
                 let store = self.services.session.clone();
-                let previous_store = store.load().and_then(|session| session.store);
-                // After a new sign-in the old Windows session may belong to
-                // another account: it must not be mixed in.
-                let previous_windows = store
-                    .load()
-                    .filter(|_| pending_store.is_none())
-                    .and_then(|session| session.store_windows);
                 let language = config.apple_music.language.clone();
                 self.account_busy = true;
                 self.account_note = Some(tr("signing in…").into());
@@ -4523,16 +4593,11 @@ impl App {
                             client.credentials().developer_token,
                         );
                         session.storefront = Some(info.storefront.clone());
-                        session.store = pending_store.or(previous_store);
-                        // The Windows session made at sign-in (MZFinance cookies) is the
-                        // one that enable/cloud-info and uploads need.
-                        session.store_windows = pending_store_windows.or(previous_windows);
-                        // A sign-in on the web may be of another account than the
-                        // sessions saved before.
-                        if web_only {
-                            session.web_only = true;
-                            session.store = None;
-                            session.store_windows = None;
+                        // Never inherit credentials from a different sign-in.
+                        session.web_only = web_only || pending_store.is_none();
+                        if !session.web_only {
+                            session.store = pending_store;
+                            session.store_windows = pending_store_windows;
                         }
                         store.save(&session).map_err(|e| e.to_string())?;
 
@@ -4580,7 +4645,7 @@ impl App {
                         self.account_note =
                             Some(fill("connected · storefront {0}", &[&payload.storefront]));
                         self.status = Some(tr("Account connected").into());
-                        self.cookie_input.clear();
+                        self.cookie_input.zeroize();
                         self.home = Default::default();
                         let link = self.start_daap_watch().unwrap_or_else(Task::none);
                         let restore = self.reset_library_cache(true, false);
@@ -4636,15 +4701,25 @@ impl App {
                 self.switch_smart_playlists();
                 self.reset_library_link();
                 // Drop every trace, otherwise the field would offer the old token back.
-                self.cookie_input.clear();
+                self.cookie_input.zeroize();
+                self.login_password.zeroize();
+                self.login_code.zeroize();
+                self.pending_2fa = None;
+                self.web_connect = false;
                 self.pending_store = None;
                 self.pending_store_windows = None;
                 self.account_note = Some(tr("signed out: no saved session").into());
                 self.status = Some(tr("Signed out").into());
             }
             Message::LoginEmailChanged(value) => self.login_email = value,
-            Message::LoginPasswordChanged(value) => self.login_password = value,
-            Message::LoginCodeChanged(value) => self.login_code = value,
+            Message::LoginPasswordChanged(value) => {
+                self.login_password.zeroize();
+                self.login_password = value.into_text();
+            }
+            Message::LoginCodeChanged(value) => {
+                self.login_code.zeroize();
+                self.login_code = value.into_text();
+            }
             Message::LoginSubmit => {
                 let email = self.login_email.trim().to_string();
                 let password = self.login_password.clone();
@@ -4675,8 +4750,8 @@ impl App {
                     Ok(am_auth::Outcome::Done(signed)) => {
                         // Still busy until the account is connected, right after.
                         self.account_busy = true;
-                        self.login_password.clear();
-                        self.login_code.clear();
+                        self.login_password.zeroize();
+                        self.login_code.zeroize();
                         self.pending_2fa = None;
                         if let Some(country) =
                             am_auth::catalog_storefront(signed.storefront.as_deref())
@@ -4735,7 +4810,8 @@ impl App {
             }
             Message::LoginCancelled => {
                 self.pending_2fa = None;
-                self.login_code.clear();
+                self.login_password.zeroize();
+                self.login_code.zeroize();
             }
             Message::SetLanguage(tag) => return self.set_language(tag),
             Message::LoginCodeSubmit => {
@@ -5985,17 +6061,14 @@ async fn login_client(
             "ADI profiles prepared"
         );
     }
-    let state = std::fs::read_to_string(data_dir.join("auth_device.json"))
-        .map_err(|_| "the device state is missing".to_string())?;
-    let device = am_auth::adi::State::from_json(&state).map_err(|e| e.to_string())?;
+    let device = am_auth::provision::read_device_state(&data_dir.join("auth_device.json"))
+        .map_err(|e| e.to_string())?;
+    let store_device = am_auth::provision::read_device_state(&data_dir.join("store_device.json"))
+        .map_err(|e| e.to_string())?;
     let mut sign_in = am_auth::SignIn::new(email, password)
         .map_err(|e| e.to_string())?
-        .with_device(device);
-    if let Ok(text) = std::fs::read_to_string(data_dir.join("store_device.json")) {
-        if let Ok(store) = am_auth::adi::State::from_json(&text) {
-            sign_in = sign_in.with_store_device(store);
-        }
-    }
+        .with_device(device)
+        .with_store_device(store_device);
     let saved = am_applemusic::SessionStore::new(data_dir.join("session.json")).load();
     if let Some(store_session) = saved.and_then(|session| session.store) {
         sign_in = sign_in.with_store_session(store_session);
@@ -6521,6 +6594,7 @@ mod account_sync_tests {
         let store = am_applemusic::SessionStore::new(folder.path().join("session.json"));
         let mut session = am_applemusic::Session::new("user", "developer");
         session.web_only = true;
+        am_platform::secret::use_test_keyring();
         store.save(&session).expect("saved");
         let mut services = crate::glass::preview_tests::services().await;
         Arc::get_mut(&mut services).expect("one owner").session = store;
@@ -6543,6 +6617,17 @@ mod account_sync_tests {
         assert!(!app.web_only());
         assert_eq!(app.library_link, LibraryLink::Checking);
         services.engine.shutdown();
+    }
+
+    #[test]
+    fn sign_in_messages_never_print_credentials() {
+        for message in [
+            Message::LoginPasswordChanged("example-password".to_owned().into()),
+            Message::LoginCodeChanged("example-code".to_owned().into()),
+            Message::ConnectWeb("example-cookie".to_owned().into()),
+        ] {
+            assert!(!format!("{message:?}").contains("example-"));
+        }
     }
 
     fn sample_store_session(windows: bool) -> am_auth::store::StoreSession {
