@@ -53,9 +53,11 @@ on both systems: pick it once and every song that has it plays that way.
 ### AirPlay on macOS
 
 Click **AirPlay** in the player bar or go to **Settings → Audio Quality → AirPlay**.
-Click the speaker picker in the dialog, select a speaker or TV, then click **Use AirPlay**.
-Without a selected receiver, the sound plays locally. Reopen **AirPlay** to change speakers
-or choose **Return to Mac**. AirPlay uses the shared stereo mix at 44.1 kHz.
+Choose a speaker or TV in the dialog and click **Use Picker** for app-only playback.
+If a receiver stays silent, select it in **Control Center → Sound**, then click **Use Mac Route**.
+This uses the Mac’s connected AirPlay output directly and routes other Mac audio there too.
+Reopen **AirPlay** and click **Restore Previous Output** to leave AirPlay in Soundjam.
+If you changed the Mac’s default output, change it back in Control Center as well.
 The app keeps your local device and bit-perfect preferences for when you switch back or relaunch.
 
 ### Bit-perfect output

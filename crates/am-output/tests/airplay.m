@@ -1,15 +1,19 @@
-// Run on a Mac with clang -fobjc-arc -framework AppKit -framework AVKit
-// -framework AVFoundation -framework CoreMedia -framework Foundation
+// Run on a Mac with an audio output. Compile with clang -fobjc-arc -framework AppKit -framework AVKit
+// -framework AVFoundation -framework CoreMedia -framework Foundation -framework MediaToolbox
 // crates/am-output/tests/airplay.m -o /tmp/airplay-test && /tmp/airplay-test
-// Uses a muted AVPlayer and generated silence. No account or receiver needed.
+// Uses a muted AVPlayer and fixed test samples. No account or receiver needed.
 #import "../src/airplay.m"
 #include <stdatomic.h>
+#import <MediaToolbox/MediaToolbox.h>
 
 static _Atomic size_t frames;
 static _Atomic bool failed;
 
 void am_airplay_render(uint64_t token, float *out, size_t count) {
-    memset(out, 0, Frame * count);
+    for (size_t i = 0; i < count; i++) {
+        out[i*2] = 0.125f;
+        out[i*2+1] = -0.25f;
+    }
     frames += count;
 }
 
@@ -31,33 +35,67 @@ static bool advances(double duration) {
     double start = CMTimeGetSeconds(player.currentTime);
     if (!isfinite(start)) start = 0;
     size_t before = frames;
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:duration + 8];
+    NSLog(@"Testing %.2fs from %.3f, %zu frames, rate %g", duration, start, before, player.rate);
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:duration + 14];
     while (!failed && deadline.timeIntervalSinceNow > 0) {
         waitFor(0.05);
         if (CMTimeGetSeconds(player.currentTime) >= start + duration && frames > before) return true;
     }
-    NSLog(@"Stalled at %.3f, frames=%zu, error=%@", CMTimeGetSeconds(player.currentTime),
-          atomic_load(&frames), player.currentItem.error);
+    NSLog(@"Stalled at %.3f, frames=%zu, error=%@, status=%ld, rate=%g, reason=%@", CMTimeGetSeconds(player.currentTime),
+          atomic_load(&frames), player.currentItem.error, (long)player.currentItem.status, player.rate, player.reasonForWaitingToPlay);
     return false;
+}
+
+// Observe decoded audio before the muted output. Advancing through the
+// silent parser pre-roll alone is insufficient to prove playback.
+static _Atomic bool decoded;
+static _Atomic int calls;
+static _Atomic float lv, rv;
+static void tap(MTAudioProcessingTapRef tap, CMItemCount count, MTAudioProcessingTapFlags flags,
+                AudioBufferList *buffers, CMItemCount *got, MTAudioProcessingTapFlags *outFlags) {
+    if (MTAudioProcessingTapGetSourceAudio(tap, count, buffers, outFlags, NULL, got) || !*got) return;
+    float *left = buffers->mBuffers[0].mData;
+    float *right = buffers->mNumberBuffers == 1 ? left + 1 : buffers->mBuffers[1].mData;
+    calls++;
+    if (*left != 0 || *right != 0) { lv = *left; rv = *right; }
+    if (fabsf(*left-0.125f)<0.001f && fabsf(*right+0.25f)<0.001f) decoded = true;
+    for (unsigned i=0; i<buffers->mNumberBuffers; i++) memset(buffers->mBuffers[i].mData,0,buffers->mBuffers[i].mDataByteSize);
+}
+
+static BOOL observeMix(void) {
+    AVAsset *asset = player.currentItem.asset;
+    AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+    if (!track) return NO;
+    MTAudioProcessingTapCallbacks callbacks = { .version = kMTAudioProcessingTapCallbacksVersion_0, .process = tap };
+    MTAudioProcessingTapRef processing = NULL;
+    if (MTAudioProcessingTapCreate(NULL, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &processing)) return NO;
+    AVMutableAudioMixInputParameters *params = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:track];
+    params.audioTapProcessor = processing;
+    CFRelease(processing);
+    AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
+    mix.inputParameters = @[params];
+    player.currentItem.audioMix = mix;
+    return YES;
 }
 
 int main(void) {
     @autoreleasepool {
         prepare();
-        player.muted = YES;
+        player.volume = 0.0f;
         AVPlayer *selected = player;
         waitFor(0.3);
-        if (frames != 0) return 1;
+        if (frames != 0 || !observeMix()) return 1;
         am_airplay_start(1);
-        if (!advances(1.0)) return 2;
+        if (!advances(1.5)) return 2;
         am_airplay_pause(1);
         waitFor(0.2);
+        if (!decoded) { NSLog(@"No decoded stereo samples. Calls %d, %g %g. Request %zu", atomic_load(&calls),atomic_load(&lv),atomic_load(&rv),atomic_load(&frames)); return 8; }
         size_t before = frames;
         waitFor(0.4);
         if (frames != before) return 3;
         am_airplay_start(1);
-        // Cross the end of the circular buffer.
-        if (!advances(10.0) || frames * Frame < History) return 4;
+        // Cross the end of the circular buffer and drain any startup lookahead.
+        if (!advances(20.0) || frames * Frame < History) return 4;
         AVPlayerItem *old = player.currentItem;
         am_airplay_discard(1, true);
         waitFor(0.15);
@@ -71,7 +109,7 @@ int main(void) {
         am_airplay_close();
         waitFor(0.15);
         if (failed || player || stream || owner) return 7;
-        NSLog(@"Passed: silence, pause, resume, ring wrap, seek, replacement, stale callbacks, close");
+        NSLog(@"Passed: decoded stereo mix, pause, resume, ring wrap, seek, replacement, stale callbacks, close");
         return 0;
     }
 }

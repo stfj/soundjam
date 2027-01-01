@@ -177,7 +177,7 @@ impl App {
     pub(crate) fn using_airplay(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.airplay
+            self.airplay.is_some()
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -187,9 +187,9 @@ impl App {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn leave_airplay(&mut self) {
-        if self.airplay {
+        if self.airplay.is_some() {
             self.forget_transition();
-            self.airplay = false;
+            self.airplay = None;
             am_output::airplay::close();
         }
     }
@@ -197,14 +197,17 @@ impl App {
     /// Keep the hardware preference intact. A new session always starts on
     /// the saved local output, including its original exclusive-mode setting.
     #[cfg(target_os = "macos")]
-    pub(crate) fn set_airplay(&mut self, active: bool) {
-        if self.airplay == active {
+    pub(crate) fn set_airplay(&mut self, route: Option<am_output::airplay::Route>) {
+        if self.airplay == route {
             return;
         }
-        let device = if active {
+        let device = if let Some(route) = route {
             self.forget_transition();
-            self.airplay = true;
-            Some(am_output::airplay::KEY.to_owned())
+            if route == am_output::airplay::Route::Mac {
+                am_output::airplay::close();
+            }
+            self.airplay = Some(route);
+            Some(route.key().to_owned())
         } else {
             self.leave_airplay();
             self.services.config.lock().audio.device.clone()
@@ -597,7 +600,9 @@ mod tests {
         }
         let before = app.preload_context();
         assert!(app.is_direct());
-        drop(app.update(Message::AirPlayChoice(Ok(true))));
+        drop(app.update(Message::AirPlayChoice(Ok(Some(
+            am_output::airplay::Route::Player,
+        )))));
         assert!(app.using_airplay());
         assert!(!app.is_direct());
         assert_eq!(app.output_label(), "AirPlay");
@@ -613,11 +618,24 @@ mod tests {
             app.services.config.lock().audio.device.as_deref(),
             Some("local-dac")
         );
-        drop(app.update(Message::AirPlayChoice(Ok(false))));
+        drop(app.update(Message::AirPlayChoice(Ok(Some(
+            am_output::airplay::Route::Mac,
+        )))));
+        assert_eq!(
+            app.preload_context(),
+            am_applemusic::PreloadContext::new(
+                before.format(),
+                false,
+                Some(am_output::airplay::MAC_KEY.into()),
+            )
+        );
+        drop(app.update(Message::AirPlayChoice(Ok(None))));
         assert!(!app.using_airplay());
         assert!(app.is_direct());
         assert_eq!(app.preload_context(), before);
-        drop(app.update(Message::AirPlayChoice(Ok(true))));
+        drop(app.update(Message::AirPlayChoice(Ok(Some(
+            am_output::airplay::Route::Player,
+        )))));
         drop(app.update(Message::SelectDevice(None)));
         assert!(!app.using_airplay());
         assert!(app.is_direct());

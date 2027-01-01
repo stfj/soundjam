@@ -215,7 +215,7 @@ pub fn open(
     packer: Box<dyn Packer>,
 ) -> Result<Box<dyn AudioSink>, OutputError> {
     #[cfg(target_os = "macos")]
-    if request.device.as_deref() == Some(airplay::KEY) {
+    if airplay::is_route(request.device.as_deref()) {
         return airplay::open(request, packer);
     }
     match request.mode {
@@ -261,8 +261,10 @@ fn wanted<'a>(devices: &'a [DeviceInfo], key: Option<&str>) -> Option<&'a Device
 /// [`enumerate_for`], it does not wait for the other devices.
 pub fn find_for(mode: OpenMode, key: Option<&str>) -> Result<Option<DeviceInfo>, OutputError> {
     #[cfg(target_os = "macos")]
-    if mode == OpenMode::Shared && key == Some(airplay::KEY) {
-        return Ok(Some(airplay::device()));
+    if let Some(key) = key.filter(|_| mode == OpenMode::Shared && airplay::is_route(key)) {
+        // Preserve the route key even during a disconnect. Falling back to
+        // the default output here could start music on the laptop speakers.
+        return Ok(Some(airplay::device(key)));
     }
     match mode {
         OpenMode::Shared => shared::find(key),

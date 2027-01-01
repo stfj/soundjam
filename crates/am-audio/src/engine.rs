@@ -2201,9 +2201,10 @@ fn report_position(ctl: &mut Control, events: &Sender<Event>) {
     // Let the last buffered frames play out before stopping an idle AirPlay
     // stream. A new deck calls start() on the same player and selected route.
     #[cfg(target_os = "macos")]
-    if over && ctl.config.device.as_deref() == Some(am_output::airplay::KEY) {
+    if over && am_output::airplay::is_route(ctl.config.device.as_deref()) {
         let since = *ctl.idle.get_or_insert_with(Instant::now);
-        if since.elapsed() > KEPT {
+        // AVFoundation can request up to 16 seconds before starting its clock.
+        if since.elapsed() > Duration::from_secs(18) {
             if let Some(sink) = ctl.sink.as_mut().filter(|s| s.is_running()) {
                 let _ = sink.stop();
             }

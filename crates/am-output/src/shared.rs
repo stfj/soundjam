@@ -50,7 +50,7 @@ where
 /// time at the highest rates, and the sound would break as soon as the processor is
 /// busy: there the library's own tenth of a second is used, whatever the rate.
 fn buffer_size(frames: u32) -> cpal::BufferSize {
-    if cfg!(target_os = "linux") {
+    if frames == 0 || cfg!(target_os = "linux") {
         cpal::BufferSize::Default
     } else {
         cpal::BufferSize::Fixed(frames)
@@ -247,7 +247,39 @@ pub fn open(
 ) -> Result<Box<dyn AudioSink>, OutputError> {
     let host = host();
     let device = open_device(&host, request.device.as_deref())?;
+    open_on(request, packer, device, true)
+}
 
+// Open the enumerated HAL device, not a DefaultOutput unit that would follow
+// the default back to the Mac if the receiver disappears.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_airplay(
+    request: &OpenRequest,
+    packer: Box<dyn Packer>,
+    id: u32,
+) -> Result<Box<dyn AudioSink>, OutputError> {
+    let device = host()
+        .devices()
+        .map_err(|_| OutputError::NoDevice)?
+        .find(|device| {
+            let cpal::platform::DeviceInner::CoreAudio(mac) = device.as_inner();
+            mac.audio_device_id() == id
+        })
+        .ok_or(OutputError::Unavailable(
+            "The selected AirPlay speaker disconnected.",
+        ))?;
+    let mut request = request.clone();
+    request.format = DeviceFormat::new(SampleKind::F32, 44_100, 2);
+    request.buffer_frames = 0;
+    open_on(&request, packer, device, false)
+}
+
+fn open_on(
+    request: &OpenRequest,
+    packer: Box<dyn Packer>,
+    device: cpal::Device,
+    autoplay: bool,
+) -> Result<Box<dyn AudioSink>, OutputError> {
     let source_kind = request.samples;
     let chosen_kind = container_kind(request.format.sample_kind);
 
@@ -291,7 +323,7 @@ pub fn open(
     let feed = Feed {
         frames: Arc::new(AtomicU64::new(0)),
         underruns: Arc::new(AtomicU64::new(0)),
-        running: Arc::new(AtomicBool::new(true)),
+        running: Arc::new(AtomicBool::new(autoplay)),
         alive: Arc::new(AtomicBool::new(true)),
         error: Arc::new(Mutex::new(None)),
         volume: request.volume.clone(),
@@ -320,10 +352,12 @@ pub fn open(
             message,
         }
     })?;
-    stream.play().map_err(|e| OutputError::Backend {
-        backend: "cpal",
-        message: e.to_string(),
-    })?;
+    if autoplay {
+        stream.play().map_err(|e| OutputError::Backend {
+            backend: "cpal",
+            message: e.to_string(),
+        })?;
+    }
 
     Ok(Box::new(CpalSink {
         device_format,

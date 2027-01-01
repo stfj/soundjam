@@ -10,7 +10,7 @@ extern void am_airplay_error(uint64_t token, const char *reason);
 
 // AVFoundation probes the header and tail before asking for sequential PCM.
 // The virtual file has space for a year. Only a short rewind window exists.
-enum { Rate = 44100, Frame = 8, Chunk = 1024, History = Rate * Frame * 10 };
+enum { Rate = 44100, Frame = 8, Chunk = 1024, History = Rate * Frame * 20 };
 static const int64_t AudioBytes = (int64_t)Rate * Frame * 86400 * 365;
 
 static NSData *header(void) {
@@ -89,13 +89,16 @@ static NSData *header(void) {
         _lastTime = time;
         _lastTick = now;
     }
-    double ahead = MIN(3.0, MAX(1.0 / 3.0, now - _lastTick));
+    // A receiver can request seconds of audio before the first clock tick.
+    // Always get past the 128 KiB parser pre-roll, even with a frozen clock.
+    // Allow more requests in bursts if AVFoundation is still buffering.
+    double ahead = MIN(16.0, MAX(0.5, (now - _lastTick) * 8.0));
     int64_t limit = (int64_t)((time + ahead) * Rate) * Frame;
     for (AVAssetResourceLoadingRequest *request in [_pending copy]) {
         [self serve:request limit:limit];
     }
     if (NSProcessInfo.processInfo.systemUptime - _lastProgress > 20) {
-        am_airplay_error(_token, "The player stopped requesting audio. Choose an output again.");
+        am_airplay_error(_token, "The receiver stalled. Select it in Control Center → Sound and choose Use Mac Route.");
         _token = 0;
     }
 }
@@ -192,6 +195,8 @@ static NSData *header(void) {
 // UI and transport changes are serialized on AppKit's main queue.
 static AVPlayer *player;
 static AMStream *stream;
+// Keep AVKit's route owner alive even after the sheet has closed.
+static AVRoutePickerView *picker;
 static uint64_t owner;
 
 static void prepare(void) {
@@ -202,11 +207,13 @@ static void prepare(void) {
     }
     if (stream) return;
     stream = [[AMStream alloc] init];
-    NSURL *url = [NSURL URLWithString:@"am-airplay://local/mix.caf"];
+    // Each stream has its own byte offsets and range cache. Reusing a URL
+    // after a seek lets AVFoundation reuse ranges from the previous mix.
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"am-airplay://local/%@.caf", NSUUID.UUID.UUIDString]];
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
     [asset.resourceLoader setDelegate:stream queue:stream.queue];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
-    item.preferredForwardBufferDuration = 0.35;
+    item.preferredForwardBufferDuration = 0;
     stream.player = player;
     [player replaceCurrentItemWithPlayerItem:item];
 }
@@ -257,6 +264,8 @@ void am_airplay_discard(uint64_t token, bool resume) {
 
 static void closePlayer(void) {
     discardItem();
+    picker.player = nil;
+    picker = nil;
     player = nil;
 }
 
@@ -266,7 +275,7 @@ void am_airplay_close(void) {
 
 // Leave the current output alone until the user explicitly switches. The
 // native picker handles discovery, pairing codes and receiver selection.
-void am_airplay_choose(bool active, void *context, void (*finish)(void *, int)) {
+void am_airplay_choose(int mode, void *context, void (*finish)(void *, int)) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
         if (!window || window.attachedSheet) {
@@ -277,26 +286,30 @@ void am_airplay_choose(bool active, void *context, void (*finish)(void *, int)) 
         NSAlert *sheet = [NSAlert new];
         sheet.messageText = @"AirPlay";
         sheet.icon = [NSImage imageWithSystemSymbolName:@"airplayaudio" accessibilityDescription:@"AirPlay"];
-        sheet.informativeText = active
-            ? @"Use the AirPlay button below to change speakers. Return to Mac restores your previous audio output."
-            : @"Click the AirPlay button below and choose a speaker or TV. Then choose Use AirPlay. Without a receiver, sound plays on this Mac.";
-        AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:NSMakeRect(0, 0, 260, 42)];
-        picker.player = player;
-        picker.routePickerButtonBordered = YES;
-        picker.toolTip = @"Choose an AirPlay speaker or TV";
+        BOOL active = mode != 0;
+        sheet.informativeText = @"For Soundjam only, pick a speaker below and click Use Picker.\n\nIf the speaker stays silent, select it in Control Center → Sound, then click Use Mac Route. That route also carries other Mac audio.";
+        if (!picker) {
+            picker = [[AVRoutePickerView alloc] initWithFrame:NSMakeRect(0, 0, 260, 42)];
+            picker.player = player;
+            picker.routePickerButtonBordered = YES;
+            picker.toolTip = @"Choose an AirPlay speaker or TV";
+        }
+        [picker removeFromSuperview];
         sheet.accessoryView = picker;
-        NSButton *accept = [sheet addButtonWithTitle:active ? @"Done" : @"Use AirPlay"];
-        NSButton *other = [sheet addButtonWithTitle:active ? @"Return to Mac" : @"Cancel"];
-        // Escape dismisses the sheet without moving audio to a local speaker.
-        if (active) accept.keyEquivalent = @"\033";
-        else other.keyEquivalent = @"\033";
+        [sheet addButtonWithTitle:mode == 1 ? @"Done" : @"Use Picker"];
+        [sheet addButtonWithTitle:@"Use Mac Route"];
+        if (active) [sheet addButtonWithTitle:@"Restore Previous Output"];
+        [sheet addButtonWithTitle:@"Cancel"].keyEquivalent = @"\033";
         [sheet beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
             if (response == NSAlertFirstButtonReturn) {
                 finish(context, 1);
-            } else if (active && response == NSAlertSecondButtonReturn) {
+            } else if (response == NSAlertSecondButtonReturn) {
+                if (mode != 1) closePlayer();
+                finish(context, 3);
+            } else if (active && response == NSAlertThirdButtonReturn) {
                 finish(context, 0);
             } else {
-                if (!active) closePlayer();
+                if (mode != 1) closePlayer();
                 finish(context, 2);
             }
         }];

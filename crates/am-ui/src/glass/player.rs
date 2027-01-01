@@ -62,7 +62,7 @@ impl GlassApp {
     #[cfg(target_os = "macos")]
     pub(super) fn choose_airplay(&self, app: &App) {
         let sender = self.input.clone();
-        am_output::airplay::choose(app.using_airplay(), move |result| {
+        am_output::airplay::choose(app.airplay, move |result| {
             let _ = sender.send(Message::AirPlayChoice(result));
         });
     }

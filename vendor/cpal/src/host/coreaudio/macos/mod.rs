@@ -162,6 +162,11 @@ pub struct Device {
 }
 
 impl Device {
+    /// The Core Audio hardware object, for matching a route without relying on display names.
+    pub fn audio_device_id(&self) -> AudioDeviceID {
+        self.audio_device_id
+    }
+
     fn name(&self) -> Result<String, DeviceNameError> {
         let property_address = AudioObjectPropertyAddress {
             mSelector: kAudioDevicePropertyDeviceNameCFString,
