@@ -60,9 +60,13 @@ fn on_air(ui: &mut Ui, area: Rect) {
 
 impl GlassApp {
     #[cfg(target_os = "macos")]
-    pub(super) fn choose_airplay(&self, app: &App) {
+    pub(super) fn choose_airplay(&self, ui: &Ui, area: Rect) {
         let sender = self.input.clone();
-        am_output::airplay::choose(app.airplay, move |result| {
+        let screen = ui.ctx.screen;
+        let center = area.center() - screen.min;
+        let x = f64::from(center.x / screen.width());
+        let y = f64::from(center.y / screen.height());
+        am_output::airplay::choose(x, y, move |result| {
             let _ = sender.send(Message::AirPlayChoice(result));
         });
     }
@@ -71,13 +75,13 @@ impl GlassApp {
     fn airplay_button(&self, ui: &mut Ui, app: &App) {
         let (area, base, clicked) = bare_button(ui, "AirPlay", !app.is_remote_controlling());
         let color = if app.using_airplay() {
-            crate::song_tone::accent(colors::SYSTEM_BLUE)
+            colors::SYSTEM_BLUE
         } else {
             base
         };
         icons::AIRPLAY.draw(ui, area.center(), color);
         if clicked {
-            self.choose_airplay(app);
+            self.choose_airplay(ui, area);
         }
     }
 
@@ -265,7 +269,10 @@ impl GlassApp {
         self.player_art(ui, app, art, turn);
         let phone = inner.width() < 430.0;
         let chosen = super::connect::buttons(app);
-        let airplay = if cfg!(target_os = "macos") && inner.width() >= 336.0 {
+        // Leave room for a title, Play, Next, AirPlay and More even at
+        // the minimum window width (334 points inside the compact bar).
+        let minimum = controls::INSETS + 120.0 + 4.0 * (CONTROL + 4.0);
+        let airplay = if cfg!(target_os = "macos") && inner.width() >= minimum {
             CONTROL + 4.0
         } else {
             0.0

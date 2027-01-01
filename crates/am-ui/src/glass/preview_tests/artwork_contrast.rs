@@ -58,3 +58,40 @@ async fn artwork_behind_text() {
     }
     services.engine.shutdown();
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn airplay_stays_blue_over_warm_artwork_while_paused() {
+    let services = services().await;
+    for width in [390, 1280] {
+        let mut app = preview_app(services.clone());
+        let mut host = Headless::new(width, 820, 1.).unwrap();
+        host.ctx.set_accessibility(true);
+        app.setup(&mut host.ctx);
+        artwork_fixture(&mut app, [236, 80, 16], false);
+        for connected in [false, true, false] {
+            drop(app.app.lock().update(Message::AirPlayChoice(Ok(connected))));
+            host.settle(&mut app, 0.8);
+            let center = host
+                .ctx
+                .access_nodes()
+                .iter()
+                .find(|node| node.label == "AirPlay")
+                .expect("AirPlay button")
+                .rect
+                .center();
+            let pixels = host.pixels();
+            let blue = pixels.chunks_exact(4).enumerate().any(|(i, rgb)| {
+                let x = (i % width as usize) as f32;
+                let y = (i / width as usize) as f32;
+                (x - center.x).abs() < 10.
+                    && (y - center.y).abs() < 10.
+                    && rgb[0] < 30
+                    && (100..150).contains(&rgb[1])
+                    && rgb[2] > 235
+            });
+            assert_eq!(blue, connected, "AirPlay tint at width {width}");
+        }
+    }
+    services.engine.shutdown();
+}

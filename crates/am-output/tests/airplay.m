@@ -8,6 +8,12 @@
 
 static _Atomic size_t frames;
 static _Atomic bool failed;
+static unsigned routeChanges;
+static int lastRoute;
+void am_airplay_route(int state) {
+    routeChanges++;
+    lastRoute = state;
+}
 
 static _Atomic bool interrupted;
 static _Atomic unsigned attempts;
@@ -92,8 +98,36 @@ static BOOL observeMix(void) {
     return YES;
 }
 
+// Exercise AVKit's button states without opening a window or connecting
+// to a receiver. Dismissal, highlighting, and a brief speaker handoff
+// must not reconfigure the audio engine.
+static BOOL testRoutes(void) {
+    [NSApplication sharedApplication];
+    picker = [[AMRoutePicker alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+    [picker routePickerViewWillBeginPresentingRoutes:picker];
+    [picker routePickerButtonColorForState:AVRoutePickerViewButtonStateNormalHighlighted];
+    [picker routePickerViewDidEndPresentingRoutes:picker];
+    waitFor(0.05);
+    if (routeChanges) return NO;
+    [picker routePickerViewWillBeginPresentingRoutes:picker];
+    [picker routePickerButtonColorForState:AVRoutePickerViewButtonStateActive];
+    waitFor(0.05);
+    if (routeChanges != 1 || lastRoute != 1) return NO;
+    [picker routePickerViewDidEndPresentingRoutes:picker];
+    [picker routePickerButtonColorForState:AVRoutePickerViewButtonStateActiveHighlighted];
+    [picker routePickerButtonColorForState:AVRoutePickerViewButtonStateNormal];
+    [picker routePickerButtonColorForState:AVRoutePickerViewButtonStateActive];
+    waitFor(0.6);
+    if (routeChanges != 1 || !picker) return NO;
+    [picker routePickerButtonColorForState:AVRoutePickerViewButtonStateNormal];
+    waitFor(0.6);
+    return routeChanges == 2 && lastRoute == 0 && !picker;
+}
+
 int main(void) {
     @autoreleasepool {
+        if (!testRoutes()) { NSLog(@"Route state test failed"); return 10; }
+        NSLog(@"Passed: cancel, selection, dismissal, speaker handoff, disconnect");
         prepare();
         player.volume = 0.0f;
         AVPlayer *selected = player;

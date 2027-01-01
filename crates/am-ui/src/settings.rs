@@ -190,8 +190,9 @@ impl App {
         if self.airplay {
             self.forget_transition();
             self.airplay = false;
-            am_output::airplay::close();
         }
+        // Explicit hardware selection also cancels a pending pairing.
+        am_output::airplay::close();
     }
 
     /// Keep the hardware preference intact. A new session always starts on
@@ -201,12 +202,13 @@ impl App {
         if self.airplay == active {
             return;
         }
+        self.forget_transition();
+        self.airplay = active;
         let device = if active {
-            self.forget_transition();
-            self.airplay = true;
             Some(am_output::airplay::KEY.to_owned())
         } else {
-            self.leave_airplay();
+            // AVKit may still be showing the list. Keep it available for
+            // another selection and let the picker retire when dismissed.
             self.services.config.lock().audio.device.clone()
         };
         self.preloader
@@ -613,7 +615,7 @@ mod tests {
             app.services.config.lock().audio.device.as_deref(),
             Some("local-dac")
         );
-        // Confirming the active picker keeps the same app-only output.
+        // Changing speakers keeps the same app-only output.
         drop(app.update(Message::AirPlayChoice(Ok(true))));
         assert!(app.using_airplay());
         drop(app.update(Message::AirPlayChoice(Ok(false))));

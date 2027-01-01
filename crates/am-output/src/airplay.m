@@ -7,6 +7,7 @@
 
 extern size_t am_airplay_render(uint64_t token, float *out, size_t frames);
 extern void am_airplay_error(uint64_t token, const char *reason);
+extern void am_airplay_route(int state);
 
 // AVFoundation probes the header and tail before asking for sequential PCM.
 // A day leaves ample room for continuous playback. Year-long CAF assets can
@@ -72,7 +73,7 @@ static NSData *header(void) {
         _prefix = header();
         _ring = [NSMutableData dataWithLength:History];
         // Give the audio parser a small silent pre-roll so that it can prepare
-        // the item while the speaker sheet is open, before the user confirms.
+        // the item while the native device list is open.
         _written = 128 * 1024;
     }
     return self;
@@ -268,8 +269,14 @@ static NSData *header(void) {
 // UI and transport changes are serialized on AppKit's main queue.
 static AVPlayer *player;
 static AMStream *stream;
-// Keep AVKit's route owner alive even after the sheet has closed.
-static AVRoutePickerView *picker;
+// Keep AVKit's route owner alive after the popover closes. The renderer
+// draws the icon. This transparent view anchors the native device list.
+@interface AMRoutePicker : AVRoutePickerView <AVRoutePickerViewDelegate>
+@property(nonatomic) BOOL presenting;
+@property(nonatomic) BOOL connected;
+@property(nonatomic) BOOL reported;
+@end
+static AMRoutePicker *picker;
 static uint64_t owner;
 
 static void prepare(void) {
@@ -336,9 +343,13 @@ void am_airplay_discard(uint64_t token, bool resume) {
 }
 
 static void closePlayer(void) {
-    discardItem();
-    picker.player = nil;
+    AMRoutePicker *old = picker;
     picker = nil;
+    if (old) [NSObject cancelPreviousPerformRequestsWithTarget:old];
+    old.delegate = nil;
+    [old removeFromSuperview];
+    old.player = nil;
+    discardItem();
     player = nil;
 }
 
@@ -346,42 +357,85 @@ void am_airplay_close(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ closePlayer(); });
 }
 
-// Leave the current output alone until the user explicitly switches. The
-// native picker handles discovery, pairing codes and receiver selection.
-void am_airplay_choose(bool active, void *context, void (*finish)(void *, int)) {
+@implementation AMRoutePicker
+
+// On macOS AVKit asks for the current button color when the route changes.
+// This includes audio-only speakers, where AVPlayer.externalPlaybackActive
+// stays false and audioOutputDeviceUniqueID can remain nil. A highlighted
+// button merely means the mouse is down, not that a speaker was selected.
+- (NSColor *)routePickerButtonColorForState:(AVRoutePickerViewButtonState)state {
+    BOOL active = state == AVRoutePickerViewButtonStateActive ||
+                  state == AVRoutePickerViewButtonStateActiveHighlighted;
+    if (_connected != active) {
+        _connected = active;
+        // Leave AVKit's drawing pass before moving the audio engine. Allow
+        // a brief unselected state while changing between two speakers.
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reportRoute) object:nil];
+        [self performSelector:@selector(reportRoute) withObject:nil afterDelay:active ? 0 : 0.45
+                      inModes:@[NSRunLoopCommonModes]];
+    }
+    return [super routePickerButtonColorForState:state];
+}
+
+- (void)reportRoute {
+    if (self != picker || _reported == _connected) return;
+    _reported = _connected;
+    am_airplay_route(_connected ? 1 : 0);
+    if (!_connected && !_presenting) [self retireIfIdle];
+}
+
+- (void)retireIfIdle {
+    if (self == picker && !_presenting && !_connected && !_reported) closePlayer();
+}
+
+- (void)routePickerViewWillBeginPresentingRoutes:(AVRoutePickerView *)view {
+    _presenting = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retireIfIdle) object:nil];
+}
+
+- (void)routePickerViewDidEndPresentingRoutes:(AVRoutePickerView *)view {
+    _presenting = NO;
+    // Closing the list is neither confirmation nor cancellation. Pairing
+    // can complete after dismissal, so leave time for the route to arrive.
+    if (!_connected) [self performSelector:@selector(retireIfIdle) withObject:nil afterDelay:30];
+}
+@end
+
+// The anchor is a fraction of the content size, measured from the top left.
+// This also handles scaled layouts and keyboard activation without a pointer.
+void am_airplay_choose(double x, double y) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
-        if (!window || window.attachedSheet) {
-            finish(context, -1);
+        NSView *content = window.contentView;
+        if (!content || window.attachedSheet) {
+            am_airplay_route(-1);
             return;
         }
         prepare();
-        NSAlert *sheet = [NSAlert new];
-        sheet.messageText = @"AirPlay";
-        sheet.icon = [NSImage imageWithSystemSymbolName:@"airplayaudio" accessibilityDescription:@"AirPlay"];
-        sheet.informativeText = active
-            ? @"Choose another speaker or TV, or restore Soundjam’s previous output."
-            : @"Choose a speaker or TV for Soundjam, then click Use AirPlay.";
         if (!picker) {
-            picker = [[AVRoutePickerView alloc] initWithFrame:NSMakeRect(0, 0, 260, 42)];
+            picker = [[AMRoutePicker alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+            picker.alphaValue = 0;
+            picker.routePickerButtonBordered = NO;
+            picker.delegate = picker;
             picker.player = player;
-            picker.routePickerButtonBordered = YES;
-            picker.toolTip = @"Choose an AirPlay speaker or TV";
         }
-        [picker removeFromSuperview];
-        sheet.accessoryView = picker;
-        [sheet addButtonWithTitle:active ? @"Done" : @"Use AirPlay"];
-        if (active) [sheet addButtonWithTitle:@"Restore Previous Output"];
-        [sheet addButtonWithTitle:@"Cancel"].keyEquivalent = @"\033";
-        [sheet beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
-            if (response == NSAlertFirstButtonReturn) {
-                finish(context, 1);
-            } else if (active && response == NSAlertSecondButtonReturn) {
-                finish(context, 0);
-            } else {
-                if (!active) closePlayer();
-                finish(context, 2);
+        if (!picker.presenting) {
+            NSRect bounds = content.bounds;
+            NSPoint center = NSMakePoint(NSMinX(bounds) + x * NSWidth(bounds),
+                NSMinY(bounds) + (content.isFlipped ? y : 1 - y) * NSHeight(bounds));
+            picker.frame = NSMakeRect(center.x - 16, center.y - 16, 32, 32);
+            if (picker.superview != content) [content addSubview:picker];
+            [picker layoutSubtreeIfNeeded];
+        }
+        if ([picker accessibilityPerformPress]) return;
+        // Some older versions expose the action on the button only.
+        for (NSView *view in picker.subviews) {
+            if ([view isKindOfClass:NSButton.class] && [(NSButton *)view isEnabled]) {
+                [(NSButton *)view performClick:nil];
+                return;
             }
-        }];
+        }
+        if (!picker.connected) closePlayer();
+        am_airplay_route(-1);
     });
 }

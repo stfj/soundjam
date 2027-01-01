@@ -1,6 +1,6 @@
 //! Session-only macOS output. AVKit owns receiver discovery and routing.
 //! The same AVPlayer stays selected across pauses and changes of track.
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -36,11 +36,7 @@ pub(super) fn device(key: &str) -> DeviceInfo {
 }
 
 unsafe extern "C" {
-    fn am_airplay_choose(
-        active: bool,
-        context: *mut c_void,
-        finish: extern "C" fn(*mut c_void, i32),
-    );
+    fn am_airplay_choose(x: f64, y: f64);
     fn am_airplay_start(token: u64);
     fn am_airplay_pause(token: u64);
     fn am_airplay_discard(token: u64, resume: bool);
@@ -48,27 +44,37 @@ unsafe extern "C" {
 }
 
 type Selection = Result<bool, &'static str>;
-type Completion = Box<dyn FnOnce(Selection) + Send>;
+type Listener = Arc<dyn Fn(Selection) + Send + Sync>;
 
-/// The callback runs on the main queue only on confirmation or error.
-pub fn choose(active: bool, callback: impl FnOnce(Selection) + Send + 'static) {
-    extern "C" fn finish(context: *mut c_void, answer: i32) {
-        // SAFETY: the sheet consumes this allocation exactly once, including on cancel.
-        let callback = unsafe { Box::from_raw(context.cast::<Completion>()) };
-        let result = match answer {
+// One listener for the one session player. The same picker can report
+// multiple route changes long after the popover has been dismissed.
+static ROUTE_LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
+
+/// Show the receiver list at a normalized point in the window, from top left.
+pub fn choose(x: f64, y: f64, callback: impl Fn(Selection) + Send + Sync + 'static) {
+    *ROUTE_LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(callback));
+    // SAFETY: only coordinates cross the bridge. AppKit runs on the main queue.
+    unsafe { am_airplay_choose(x, y) };
+}
+
+#[no_mangle]
+extern "C" fn am_airplay_route(state: i32) {
+    let listener = ROUTE_LISTENER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(listener) = listener {
+        let result = match state {
             0 => Ok(false),
             1 => Ok(true),
-            2 => return,
             _ => Err("Cannot open the AirPlay picker. Close other dialogs and try again."),
         };
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(result)));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(result)));
     }
-    let context = Box::into_raw(Box::new(Box::new(callback) as Completion));
-    // SAFETY: the context is owned by finish. AppKit work is dispatched to the main queue.
-    unsafe { am_airplay_choose(active, context.cast(), finish) };
 }
 
 pub fn close() {
+    *ROUTE_LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // SAFETY: player teardown runs on the main queue.
     unsafe { am_airplay_close() };
 }

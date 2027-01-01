@@ -1104,13 +1104,16 @@ impl GlassApp {
         #[cfg(target_os = "macos")]
         {
             let (text, label) = if app.airplay {
-                ("Playing through Soundjam’s AirPlay picker.", "Change…")
+                ("Connected to AirPlay.", "Change…")
             } else {
                 ("Play on an AirPlay speaker or TV.", "Choose…")
             };
-            if button(ui, "AirPlay", tr(text), tr(label)) {
-                self.choose_airplay(app);
-            }
+            row(ui, "AirPlay", tr(text), 130.0, |ui, width| {
+                let response = ui.add(Button::new(tr(label)).width(width));
+                if response.clicked() {
+                    self.choose_airplay(ui, response.rect);
+                }
+            });
         }
         if !app.using_airplay() {
             self.choose_output(ui, &app.devices, &config.audio);
