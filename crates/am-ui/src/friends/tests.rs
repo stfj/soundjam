@@ -4,7 +4,6 @@ fn person(s: &str) -> Author {
     Author {
         did: s.into(),
         handle: Some(format!("{s}.bsky.social")),
-        external: false,
     }
 }
 fn key(n: usize) -> String {
@@ -70,6 +69,7 @@ fn reply(n: usize, parent: Option<String>) -> Row {
 fn writer(did: &str, rows: Vec<Row>) -> Writer {
     Writer {
         did: did.into(),
+        problem: None,
         revision: rows.len().to_string(),
         rows: Some(rows),
     }
@@ -85,13 +85,72 @@ fn group(dir: &Path) -> Friends {
 }
 
 #[test]
+fn sign_in_clears_the_handle_before_joining_a_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Friends::load(dir.path());
+    f.handle = "@bea.example.org".into();
+    drop(f.request(Op::Login));
+    f.done(Op::Login, Err("accountMismatch".into()), true);
+    assert!(f.account().is_none() && f.error.contains("doesn’t match"));
+    assert_eq!(f.handle, "@bea.example.org");
+    drop(f.request(Op::Login));
+    let account = Author {
+        did: "did:web:bea.example.org".into(),
+        handle: Some("bea.example.org".into()),
+    };
+    f.done(
+        Op::Login,
+        Ok(Response {
+            account: Some(account.clone()),
+            ..Default::default()
+        }),
+        true,
+    );
+    assert!(f.handle.is_empty());
+    assert_eq!(f.account(), Some(&account));
+    assert_eq!(Friends::load(dir.path()).account(), Some(&account));
+}
+
+#[test]
+fn a_writer_outage_keeps_the_last_revision_and_other_writers_keep_syncing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = group(dir.path());
+    f.merge(vec![writer("bea", vec![share(1)])], true);
+    let mut response = Response {
+        account: f.account().cloned(),
+        owner: f.owner().map(String::from),
+        writers: Some(vec![
+            serde_json::from_value(json!({"did":"bea","revision":"2","problem":"offline"}))
+                .unwrap(),
+            writer("cam", vec![share(2)]),
+        ]),
+        ..Default::default()
+    };
+    drop(f.request(Op::Sync));
+    f.done(Op::Sync, Ok(response.clone()), true);
+    assert!(f.connected());
+    assert!(f.sync_problems["bea"].contains("unreachable"));
+    assert_eq!(f.revisions["bea"], "1");
+    assert!(f.entries.contains_key(&sent("bea", 1)) && f.entries.contains_key(&sent("cam", 2)));
+    response.writers = Some(vec![
+        writer("bea", vec![share(1), share(3)]),
+        writer("cam", vec![share(2)]),
+    ]);
+    drop(f.request(Op::Sync));
+    f.done(Op::Sync, Ok(response), true);
+    assert!(f.sync_problems.is_empty());
+    assert_eq!(f.revisions["bea"], "2");
+    assert!(f.entries.contains_key(&sent("bea", 3)));
+}
+
+#[test]
 fn add_friend_confirms_membership_and_preserves_the_result_across_sync() {
     let dir = tempfile::tempdir().unwrap();
     let mut f = group(dir.path());
     f.page(Page::Settings);
     let mut res: Response = serde_json::from_value(json!({
         "account": {"did": "alex"}, "owner": "alex",
-        "members": [{"did": "alex"}, {"did": "dee", "handle": "dee.example.org", "external": true}]
+        "members": [{"did": "alex"}, {"did": "dee", "handle": "dee.example.org"}]
     }))
     .unwrap();
     f.handle = "  @Dee.Example.ORG  ".into();
@@ -99,7 +158,6 @@ fn add_friend_confirms_membership_and_preserves_the_result_across_sync() {
     f.done(Op::Add, Ok(res.clone()), true);
     assert!(f.handle.is_empty());
     assert_eq!(f.members.len(), 2);
-    assert!(f.members[1].external);
     assert_eq!(f.name("dee"), "@dee.example.org");
     drop(f.poll().unwrap());
     f.done(Op::Sync, Ok(res.clone()), true);
@@ -152,7 +210,6 @@ fn add_friend_keeps_the_input_and_distinguishes_failures_from_unconfirmed_writes
     updated.members.as_mut().unwrap().push(Author {
         did: "dee".into(),
         handle: Some("dee.example.org".into()),
-        external: true,
     });
     drop(f.request(Op::Sync));
     f.done(Op::Sync, Ok(updated), true);
@@ -312,6 +369,15 @@ pub(crate) fn sample(dir: &Path, name: &str) -> Friends {
     );
     match name {
         "start" => f = Friends::default(),
+        "server" => {
+            f = Friends::default();
+            f.handle = "@bea.example.org".into();
+        }
+        "partial" => {
+            f.sync_problems
+                .insert("bea".into(), bridge::writer_error("offline"));
+            f.status = "Partial sync".into();
+        }
         "thread" => f.page(Page::Thread(sent("bea", 1))),
         "settings" => f.page(Page::Settings),
         "added" | "add-error" => {
@@ -323,7 +389,6 @@ pub(crate) fn sample(dir: &Path, name: &str) -> Friends {
                 members.push(Author {
                     did: "dee".into(),
                     handle: Some("dee.example.org".into()),
-                    external: true,
                 });
                 let res = Response {
                     account: f.account().cloned(),

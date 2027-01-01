@@ -26,15 +26,16 @@ pub fn explain(code: &str) -> &'static str {
     match code {
         "login" => "Your Bluesky session expired. Sign in again.",
         "keychain" => "Couldn’t update the Bluesky session in Keychain. Check Keychain access.",
-        "offline" => "Couldn’t reach Bluesky. Check your connection and try again.",
-        "rate" => "Bluesky is busy. Please try again in a few minutes.",
+        "offline" => "Couldn’t reach the server. Check your connection and try again.",
+        "rate" => "The server is busy. Please try again in a few minutes.",
         "access" => "Check the host’s handle and ask them to add your Bluesky account.",
         "invalidHandle" => "Enter the full Bluesky handle, like @name.bsky.social or @name.com.",
         "handleNotFound" => "Bluesky couldn’t find that handle. Check the spelling and domain.",
         "identity" => {
             "Bluesky couldn’t verify that handle against the account. Ask for their current handle."
         }
-        "unsupportedHost" => "Soundjam can only join groups hosted on Bluesky’s servers.",
+        "unsupportedHost" => "Soundjam needs a public HTTPS server on port 443 with no redirects.",
+        "accountMismatch" => "The account you signed in with doesn’t match the handle you entered.",
         "unavailable" => {
             "The server couldn’t complete the request. Check that it supports Bluesky Spaces."
         }
@@ -44,6 +45,15 @@ pub fn explain(code: &str) -> &'static str {
         "timeout" => "The request timed out. Sync again to check for changes.",
         "cancelled" => "Sign-in cancelled.",
         _ => "Bluesky couldn’t complete this request. Check your account’s Spaces access.",
+    }
+}
+
+pub fn writer_error(code: &str) -> &'static str {
+    match code {
+        "unsupportedHost" | "rate" => explain(code),
+        "offline" => "Their server is unreachable. Soundjam will retry on the next sync.",
+        "access" => "Their server denied access to these posts.",
+        _ => "Their server couldn’t return posts. It may not support Spaces yet.",
     }
 }
 

@@ -21,6 +21,7 @@ public final class AtprotoAuth: Sendable {
 
     private struct Pending {
         let server: AuthorizationServerMetadata
+        let expectedDID: String?
         let dpop: DPoPKey
         let nonces: DPoPNonces
         let verifier: String
@@ -78,13 +79,15 @@ public final class AtprotoAuth: Sendable {
     func authorize(_ identifier: String, redirectURI: String) async throws -> SignInRequest {
         let input = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         let metadata: AuthorizationServerMetadata
+        var expectedDID: String?
         var loginHint: String? = nil
         if input.hasPrefix("https://") || input.hasPrefix("http://") {
             guard let url = URL(string: input) else { throw AtprotoError.invalid("\(input) isn't a URL") }
             metadata = try await OAuthDiscovery.authorizationServer(forService: url, network: network)
         } else {
             let account = try await resolver.resolve(input)
-            guard let pds = account.document.pds else { throw AtprotoError.invalid("\(input) has no PDS") }
+            guard let pds = account.document.pds else { throw AtprotoError.unsafeEndpoint }
+            expectedDID = account.did
             metadata = try await OAuthDiscovery.authorizationServer(forPDS: pds, network: network)
             loginHint = account.handle ?? account.did
         }
@@ -114,7 +117,7 @@ public final class AtprotoAuth: Sendable {
         pending.withLock { pending in
             // Sign-ins nobody finished in an hour won't be.
             pending = pending.filter { $0.value.waiter != nil || $0.value.created.timeIntervalSinceNow > -3600 }
-            pending[state] = Pending(server: metadata, dpop: dpop, nonces: nonces, verifier: pkce.verifier, redirectURI: redirectURI, created: Date())
+            pending[state] = Pending(server: metadata, expectedDID: expectedDID, dpop: dpop, nonces: nonces, verifier: pkce.verifier, redirectURI: redirectURI, created: Date())
         }
         return SignInRequest(url: url, callbackScheme: URL(string: redirectURI)?.scheme ?? "", state: state)
     }
@@ -147,6 +150,7 @@ public final class AtprotoAuth: Sendable {
         let did = token.sub!
         let stored: StoredSession
         do {
+            if let expected = p.expectedDID, did != expected { throw Failure.accountMismatch }
             let (pds, handle) = try await OAuthDiscovery.verifyIssuer(p.server.issuer, for: did, resolver: resolver, network: network)
             stored = StoredSession(
                 did: did, handle: handle, pds: pds, clientID: client.clientID, server: p.server, dpopKey: p.dpop.key.rawRepresentation,

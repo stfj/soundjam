@@ -16,7 +16,10 @@ public enum Atproto {
   ].joined(separator: " ")
 
   static func isDID(_ id: String) -> Bool {
-    id.range(of: #"^did:plc:[a-z2-7]{24}\z"#, options: .regularExpression) != nil
+    if id.hasPrefix("did:web:") {
+      return PublicHTTP.validHost(String(id.dropFirst("did:web:".count)))
+    }
+    return id.range(of: #"^did:plc:[a-z2-7]{24}\z"#, options: .regularExpression) != nil
   }
 
   static func space(_ id: String) throws -> String {
@@ -33,11 +36,11 @@ public enum Atproto {
 
 enum Failure: String, Error {
   case invalid, unavailable, access, login, keychain, identity, privacy, oversized, offline, rate,
-    cancelled, invalidHandle, handleNotFound, unsupportedHost, unconfirmed
+    cancelled, invalidHandle, handleNotFound, unsupportedHost, unconfirmed, accountMismatch
 }
 
-// Credentials are sent only to Bluesky's hosted services. A member's
-// DID document cannot redirect requests to a private address or other PDS.
+// Keep connection reuse for the fixed directory and Bluesky services.
+// Independently operated servers need an address check at connection time.
 final class PrivateSession: NSObject, URLSessionTaskDelegate {
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
@@ -48,10 +51,8 @@ final class PrivateSession: NSObject, URLSessionTaskDelegate {
     completionHandler(nil)
   }
 
-  static func allows(_ url: URL) -> Bool {
-    guard url.scheme == "https", url.user == nil, url.password == nil,
-      url.port == nil || url.port == 443, let host = url.host?.lowercased()
-    else { return false }
+  static func isBluesky(_ url: URL) -> Bool {
+    guard let host = url.host?.lowercased() else { return false }
     return ["plc.directory", "public.api.bsky.app", "bsky.social"].contains(host)
       || host.hasSuffix(".bsky.network")
   }
@@ -65,7 +66,8 @@ final class PrivateSession: NSObject, URLSessionTaskDelegate {
     cfg.timeoutIntervalForResource = 25
     let session = URLSession(configuration: cfg, delegate: PrivateSession(), delegateQueue: nil)
     return AtprotoNetwork(fetch: { req in
-      guard let url = req.url, allows(url) else { throw AtprotoError.invalid("unsupported host") }
+      guard let url = req.url, PublicHTTP.allows(url) else { throw AtprotoError.unsafeEndpoint }
+      if !isBluesky(url) { return try await PublicHTTP.fetch(req) }
       let (bytes, res) = try await session.data(for: req)
       guard let http = res as? HTTPURLResponse, bytes.count <= 12_000_000 else {
         throw AtprotoError.invalid("invalid response")
@@ -76,14 +78,23 @@ final class PrivateSession: NSObject, URLSessionTaskDelegate {
 }
 
 extension AtprotoAuth {
+  func signInRequest(handle: String, redirectURI: String) async throws -> SignInRequest {
+    let name = handle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if name.isEmpty {
+      return try await authorize("https://bsky.social", redirectURI: redirectURI)
+    }
+    let value = name.hasPrefix("@") ? String(name.dropFirst()) : name
+    guard IdentityResolver.isHandle(value) else { throw Failure.invalidHandle }
+    return try await authorize(value, redirectURI: redirectURI)
+  }
+
   @MainActor
-  func browserLogin() async throws -> AtprotoSession {
+  func browserLogin(handle: String) async throws -> AtprotoSession {
     let listener = try await LoopbackServer.start()
     defer { listener.stop() }
-    let request = try await authorize("https://bsky.social", redirectURI: listener.redirectURI)
+    let request = try await signInRequest(handle: handle, redirectURI: listener.redirectURI)
     defer { cancel(request) }
-    guard request.url.scheme == "https", request.url.host == "bsky.social",
-      NSWorkspace.shared.open(request.url)
+    guard PublicHTTP.allows(request.url), NSWorkspace.shared.open(request.url)
     else { throw Failure.unavailable }
     return try await complete(try await listener.next())
   }

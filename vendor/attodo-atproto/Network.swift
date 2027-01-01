@@ -4,6 +4,7 @@ import Foundation
 public enum AtprotoError: Error, CustomStringConvertible, Sendable {
     /// No response: offline, timed out, connection reset.
     case network(String)
+    case unsafeEndpoint
     /// A host answered with an XRPC error, or an OAuth server with an OAuth one.
     case xrpc(XRPCError)
     /// Something didn't parse, or didn't check out.
@@ -16,6 +17,7 @@ public enum AtprotoError: Error, CustomStringConvertible, Sendable {
     public var description: String {
         switch self {
         case .network(let m): "network error: \(m)"
+        case .unsafeEndpoint: "unsupported or non-public HTTPS endpoint"
         case .xrpc(let e): e.description
         case .invalid(let m): m
         case .sessionEnded(let did): "the session for \(did) has ended: sign in again"
@@ -132,14 +134,15 @@ extension XRPCError {
 
     static func retryAfterMs(_ response: HTTPURLResponse, now: Date) -> Int64 {
         if let after = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) {
-            if let seconds = Int64(after), seconds > 0 { return seconds * 1000 }
+            if let seconds = Int64(after), seconds > 0, seconds <= Int64.max / 1000 { return seconds * 1000 }
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
             f.timeZone = TimeZone(identifier: "GMT")
             f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
             if let date = f.date(from: after), date > now { return Int64(date.timeIntervalSince(now) * 1000) }
         }
-        if let reset = response.value(forHTTPHeaderField: "RateLimit-Reset").flatMap({ Double($0) }), reset > now.timeIntervalSince1970 {
+        if let reset = response.value(forHTTPHeaderField: "RateLimit-Reset").flatMap({ Double($0) }),
+           reset > now.timeIntervalSince1970, reset - now.timeIntervalSince1970 < Double(Int64.max / 1000) {
             return Int64((reset - now.timeIntervalSince1970) * 1000)
         }
         return 60_000

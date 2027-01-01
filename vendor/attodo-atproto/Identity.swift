@@ -36,7 +36,7 @@ public struct DIDDocument: Decodable, Sendable, Hashable {
     /// The account's PDS: its `#atproto_pds` service.
     public var pds: URL? {
         guard let s = service?.first(where: { names($0.id, "atproto_pds") && $0.type == "AtprotoPersonalDataServer" }),
-            let url = s.serviceEndpoint?.url.flatMap(URL.init(string:)), url.scheme == "https" || url.scheme == "http"
+            let url = s.serviceEndpoint?.url.flatMap(URL.init(string:)), PublicHTTP.isOrigin(url)
         else { return nil }
         return url
     }
@@ -67,10 +67,13 @@ public actor IdentityResolver {
     public func document(_ did: String, fresh: Bool = false) async throws -> DIDDocument {
         if !fresh, let cached = documents[did], Date().timeIntervalSince(cached.at) < ttl { return cached.document }
         let url: URL
-        if Atproto.isDID(did) {
-            url = network.plcDirectory.appendingPathComponent(did)
+        guard Atproto.isDID(did) else { throw AtprotoError.invalid("unsupported DID method") }
+        if did.hasPrefix("did:web:") {
+            let domain = did.dropFirst("did:web:".count)
+            guard let service = URL(string: "https://\(domain)/.well-known/did.json") else { throw AtprotoError.unsafeEndpoint }
+            url = service
         } else {
-            throw AtprotoError.invalid("unsupported DID method: \(did)")
+            url = network.plcDirectory.appendingPathComponent(did)
         }
         let document = try await network.getJSON(DIDDocument.self, url)
         guard document.id == did else { throw AtprotoError.invalid("the document for \(did) is for \(document.id)") }

@@ -15,7 +15,6 @@ struct Request: Decodable {
 struct Author: Codable {
   let did: String
   var handle: String?
-  var external: Bool?
 }
 
 struct Row: Codable {
@@ -26,7 +25,8 @@ struct Row: Codable {
 struct Writer: Codable {
   let did: String
   let revision: String
-  // nil means the requested revision is current. [] replaces an empty repo.
+  var problem: String?
+  // nil keeps the previous rows (current revision or failed fetch). [] clears them.
   let rows: [Row]?
 }
 
@@ -234,7 +234,19 @@ struct Circle {
         writers.append(Writer(did: did, revision: revision, rows: nil))
         continue
       }
-      let records = try await records(Atproto.post, from: did)
+      let records: [Record]
+      do {
+        records = try await self.records(Atproto.post, from: did)
+      } catch {
+        // A writer can be offline or lack Spaces support. Keep the last
+        // verified revision and retry without blocking the other members.
+        let reason = Helper.message(error)
+        guard did != host, did != session.did, reason != .login, reason != .keychain
+        else { throw error }
+        writers.append(
+          Writer(did: did, revision: known[did] ?? "", problem: reason.rawValue, rows: nil))
+        continue
+      }
       let rows = records.compactMap { r -> Row? in
         guard let data = r.value?.payload, data.utf8.count <= 90000 else { return nil }
         return Row(key: r.rkey, payload: data)

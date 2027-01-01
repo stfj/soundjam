@@ -11,6 +11,8 @@ actor TestSpace {
   var writes = 0
   var ignoreWrite = false
   var dropReply = false
+  var offline = false
+  func disconnectWriter(_ value: Bool) { offline = value }
   let external: Bool
   var publicRead = false
   var records = [String: [String: String]]()
@@ -23,7 +25,7 @@ actor TestSpace {
 
   func fetch(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
     let url = request.url!
-    assert(PrivateSession.allows(url), "Unexpected request to an external server")
+    assert(PublicHTTP.allows(url))
     let method = url.lastPathComponent
     let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
     func param(_ k: String) -> String? { params.first(where: { $0.name == k })?.value }
@@ -31,6 +33,19 @@ actor TestSpace {
       try request.httpBody.map { try JSONSerialization.jsonObject(with: $0) as! [String: Any] }
       ?? [:]
     let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+    if url.host == "independent.example.org" {
+      assert(external)
+      // Only the owner of the external account may send its login token.
+      // A different member needs a signed credential for this exact audience.
+      if auth.hasPrefix("DPoP ") {
+        assert(auth == "DPoP " + guest)
+      } else if method == "com.atproto.space.authorizeSpaceSync" {
+        assert(auth.isEmpty && body["delegationToken"] as? String == "sample-delegation")
+      } else {
+        assert(auth.hasPrefix("Atproto-Space-Credential "))
+        assert(request.value(forHTTPHeaderField: "Atproto-Space-Audience") == guest)
+      }
+    }
     var out: [String: Any] = [:]
     if auth.hasPrefix("Atproto-Space-Credential") {
       assert(request.value(forHTTPHeaderField: "Signature") != nil)
@@ -123,8 +138,13 @@ actor TestSpace {
           ]
         ]
       case Circle.member:
-        out = ["records": member ? [row(guest, ["read": true, "write": true])] : []]
+        let other = repo == host ? guest : host
+        out = ["records": member ? [row(other, ["read": true, "write": true])] : []]
       case Atproto.post:
+        if external && repo == guest {
+          assert(url.host == "independent.example.org")
+          if offline { throw URLError(.cannotConnectToHost) }
+        }
         reads += 1
         out = ["records": records[repo, default: [:]].map { row($0.key, ["payload": $0.value]) }]
       default: fatalError(c)
@@ -213,7 +233,7 @@ actor TestSpace {
       _ = try await b.handle(post)
       fatalError("post to public space")
     } catch Failure.privacy {}
-    assert(!PrivateSession.allows(URL(string: "https://bsky.social.example.org")!))
+    assert(!PrivateSession.isBluesky(URL(string: "https://bsky.social.example.org")!))
 
     let other = TestSpace(external: true)
     var owner = try helper(host, using: AtprotoNetwork(fetch: { try await other.fetch($0) }))
@@ -231,10 +251,6 @@ actor TestSpace {
       } catch { assert(Helper.message(error) == expected) }
     }
     let person = "  @Bea.Example.org\n"
-    do {
-      _ = try await owner.handle(Request(op: "join", account: host, subject: person))
-      fatalError("joined a group on an unsupported server")
-    } catch Failure.unsupportedHost {}
     await other.ignoreNextWrite()
     do {
       _ = try await owner.handle(add(person))
@@ -242,9 +258,7 @@ actor TestSpace {
     } catch Failure.unconfirmed {}
     let added = try await owner.handle(add(person))
     let friend = added.members?.first { $0.did == guest }
-    assert(
-      added.alreadyMember == false && friend?.handle == "bea.example.org"
-        && friend?.external == true)
+    assert(added.alreadyMember == false && friend?.handle == "bea.example.org")
     let duplicate = try await owner.handle(add("bea.example.org"))
     let writes = await other.writes
     assert(duplicate.alreadyMember == true && duplicate.members?.count == 2 && writes == 2)
@@ -252,7 +266,19 @@ actor TestSpace {
     var reopened = try helper(host, using: AtprotoNetwork(fetch: { try await other.fetch($0) }))
     let refreshed = try await reopened.handle(sync)
     assert(refreshed.members?.contains { $0.did == guest } == true)
-    assert(refreshed.writers?.map(\.did) == [host])
+    assert(refreshed.writers?.map(\.did) == [host, guest])
+    assert(refreshed.writers?.last?.rows?.first?.payload == "remote")
+    await other.disconnectWriter(true)
+    let partial = try await reopened.handle(sync)
+    assert(partial.writers?.first?.rows?.first?.payload == "local")
+    assert(partial.writers?.last?.problem == "offline" && partial.writers?.last?.rows == nil)
+    await other.disconnectWriter(false)
+    try await testServers(other)
+    let recovered = try await reopened.handle(sync)
+    assert(recovered.writers?.last?.rows?.contains { $0.payload == "cross-server post" } == true)
+    let externalGroup = try await reopened.handle(
+      Request(op: "join", account: host, subject: person))
+    assert(externalGroup.owner == guest)
     _ = try await owner.handle(Request(op: "remove", account: host, owner: host, subject: guest))
     await other.dropNextReply()
     do {
@@ -263,7 +289,7 @@ actor TestSpace {
     let attempts = await other.writes
     assert(retry.alreadyMember == true && attempts == 3)
     print(
-      "Passed private space, two accounts, member changes, post retries, incremental sync and public policy rejection"
+      "Passed private spaces, independent login and hosting, cross-server posts, recovery and privacy checks"
     )
   }
 }

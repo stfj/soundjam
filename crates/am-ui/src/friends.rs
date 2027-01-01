@@ -20,14 +20,14 @@ use tokio::sync::oneshot;
 
 pub const MAX_SONGS: usize = 300;
 const MAX_BYTES: usize = 90000;
+// A did:web hostname, slash and hexadecimal post key.
+const MAX_ENTRY_ID: usize = "did:web:".len() + 253 + 1 + 32;
 pub const MAX_NOTE: usize = 2000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Author {
     pub did: String,
     pub handle: Option<String>,
-    #[serde(default, skip_serializing)]
-    pub external: bool,
 }
 impl Author {
     pub fn label(&self) -> String {
@@ -151,6 +151,7 @@ impl Music {
 pub struct Writer {
     did: String,
     revision: String,
+    problem: Option<String>,
     rows: Option<Vec<Row>>,
 }
 #[derive(Clone, Debug, Deserialize)]
@@ -187,8 +188,11 @@ impl Entry {
             (Some(m), None) => m.valid() && post.parent.is_none(),
             (None, Some(root)) => {
                 !post.note.trim().is_empty()
-                    && root.len() < 128
-                    && post.parent.as_ref().is_none_or(|id| id.len() < 128)
+                    && root.len() <= MAX_ENTRY_ID
+                    && post
+                        .parent
+                        .as_ref()
+                        .is_none_or(|id| id.len() <= MAX_ENTRY_ID)
             }
             _ => false,
         };
@@ -243,7 +247,7 @@ pub enum Op {
 impl Op {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Login => "Finish signing in with Bluesky in your browser…",
+            Self::Login => "Finish signing in through your browser…",
             Self::Logout => "Signing out…",
             Self::Create => "Creating private space…",
             Self::Join => "Checking membership…",
@@ -265,6 +269,7 @@ pub struct Friends {
     pub page: Page,
     pub filter: Filter,
     pub members: Vec<Author>,
+    pub sync_problems: BTreeMap<String, &'static str>,
     pub handle: String,
     /// Kept separate from background sync messages while the form is open.
     pub add_result: Option<Result<String, String>>,
@@ -560,6 +565,7 @@ impl Friends {
         self.prefs.seen.clear();
         self.entries.clear();
         self.members.clear();
+        self.sync_problems.clear();
         self.revisions.clear();
         self.pending = None;
         self.page(Page::Inbox);
@@ -568,13 +574,17 @@ impl Friends {
         self.next = None;
     }
     fn merge(&mut self, writers: Vec<Writer>, visible: bool) {
+        self.sync_problems.clear();
         let members: BTreeSet<_> = self.members.iter().map(|m| &m.did).collect();
         let mut keep = BTreeSet::new();
         for w in writers {
             if !members.contains(&w.did) {
                 continue;
             }
-            if let Some(rows) = w.rows {
+            if let Some(code) = w.problem {
+                self.sync_problems
+                    .insert(w.did.clone(), bridge::writer_error(&code));
+            } else if let Some(rows) = w.rows {
                 self.entries.retain(|_, entry| entry.did != w.did);
                 for row in rows {
                     if let Some(e) = Entry::read(&w.did, row) {
@@ -656,6 +666,7 @@ impl Friends {
                     self.forget_space();
                     if code == "login" {
                         self.prefs.account = None;
+                        self.handle.clear();
                     }
                     self.page(Page::Settings);
                     self.save();
@@ -681,6 +692,7 @@ impl Friends {
                 self.forget_space();
             }
             self.prefs.account = Some(account);
+            self.handle.clear();
             self.page(Page::Settings);
             self.save();
             return;
@@ -743,7 +755,11 @@ impl Friends {
                 }
                 self.next = Some(Instant::now() + Duration::from_secs(60));
                 self.error.clear();
-                self.status = format!("Synced {}", chrono::Local::now().format("%H:%M"));
+                self.status = if self.sync_problems.is_empty() {
+                    format!("Synced {}", chrono::Local::now().format("%H:%M"))
+                } else {
+                    "Partial sync".into()
+                };
             }
             Op::Add | Op::Remove => {
                 // Hide a removed writer immediately, even if the next sync fails.
@@ -751,6 +767,7 @@ impl Friends {
                     let allowed: BTreeSet<_> = self.members.iter().map(|m| &m.did).collect();
                     self.entries.retain(|_, entry| allowed.contains(&entry.did));
                     self.revisions.retain(|did, _| allowed.contains(did));
+                    self.sync_problems.retain(|did, _| allowed.contains(did));
                     self.reindex();
                 }
                 self.handle.clear();
@@ -800,7 +817,7 @@ impl App {
             }
             Action::More => f.limit += 30,
             Action::Handle(h) => {
-                if !matches!(f.busy, Some(Op::Add | Op::Join)) {
+                if !matches!(f.busy, Some(Op::Login | Op::Add | Op::Join)) {
                     f.add_result = None;
                     f.handle = h.chars().take(254).collect();
                 }

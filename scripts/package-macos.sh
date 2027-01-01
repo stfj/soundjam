@@ -25,6 +25,7 @@ read -ra archs <<< "$(lipo -archs "$PROGRAM")"
 helpers=()
 for arch in "${archs[@]}"; do
   xcrun swiftc -swift-version 6 -O -parse-as-library -target "$arch-apple-macos14.0" \
+    -import-objc-header "$ROOT/packaging/macos/Friends/PublicHTTP.h" -lcurl \
     "$ROOT"/vendor/attodo-atproto/*.swift "$ROOT"/packaging/macos/Friends/*.swift \
     -o "$WORK/Spaces-$arch"
   helpers+=("$WORK/Spaces-$arch")

@@ -226,7 +226,14 @@ impl GlassApp {
                 "Send songs, albums and playlists with a note. New music and replies appear here.",
             );
             ui.space(10.);
-            if primary(ui, "Sign in with Bluesky", idle) {
+            self.handle_field(ui, f, "Your Bluesky handle (optional)");
+            muted(ui, "For an independent server, enter your full handle. Leave it blank to use Bluesky’s sign-in page.");
+            let sign_in = if f.handle.trim().is_empty() {
+                "Sign in with Bluesky"
+            } else {
+                "Sign in with this handle"
+            };
+            if primary(ui, sign_in, idle) {
                 self.friends_action(A::Request(Op::Login));
             }
             muted(
@@ -299,11 +306,8 @@ impl GlassApp {
                 ui.scope_id(member, |ui| {
                     let role = if host { "  ·  Host" } else { "" };
                     body(ui, &format!("{}{role}", m.label()));
-                    if m.external {
-                        muted(
-                            ui,
-                            "Soundjam can’t sign in to this member’s server or sync their posts.",
-                        );
+                    if let Some(reason) = f.sync_problems.get(&m.did) {
+                        muted(ui, reason);
                     }
                     if !owner || host {
                         return;
@@ -338,9 +342,10 @@ impl GlassApp {
 
     fn handle_field(&mut self, ui: &mut Ui, f: &Friends, title: &str) {
         let mut s = f.handle.clone();
-        let field = ui.add_enabled(!matches!(f.busy, Some(Op::Add | Op::Join)), |ui| {
-            form::field(ui, title, &mut s, "name.bsky.social or name.com")
-        });
+        let field = ui.add_enabled(
+            !matches!(f.busy, Some(Op::Login | Op::Add | Op::Join)),
+            |ui| form::field(ui, title, &mut s, "name.bsky.social or name.com"),
+        );
         self.text_editing |= field.focused;
         if field.changed() {
             self.friends_action(A::Handle(s));
@@ -457,6 +462,18 @@ impl GlassApp {
         if !f.error.is_empty() {
             ui.space(12.0);
             body(ui, &f.error);
+        }
+        if let Some((did, reason)) = f.sync_problems.first_key_value() {
+            ui.space(12.);
+            let line = if f.sync_problems.len() == 1 {
+                format!("Couldn’t update posts from {}. {reason}", f.name(did))
+            } else {
+                format!(
+                    "Couldn’t update posts from {} members. See Group settings for details.",
+                    f.sync_problems.len()
+                )
+            };
+            body(ui, &line);
         }
         social::columns(ui, "friends-inbox", &widths, social::GUTTER, |ui, index| {
             if index == 0 {
@@ -1184,6 +1201,8 @@ async fn friends_preview() {
         let dir = tempfile::tempdir().unwrap();
         for name in [
             "start",
+            "server",
+            "partial",
             "inbox",
             "thread",
             "settings",

@@ -197,10 +197,24 @@ enum OAuthDiscovery {
     }
 
     static func authorizationServer(issuer: String, network: AtprotoNetwork) async throws -> AuthorizationServerMetadata {
-        guard let base = URL(string: issuer), base.scheme == "https" || network.allowHTTP else { throw AtprotoError.invalid("bad issuer \(issuer)") }
-        let metadata = try await network.getJSON(AuthorizationServerMetadata.self, URL(string: base.origin + "/.well-known/oauth-authorization-server")!)
+        guard let base = URL(string: issuer), PublicHTTP.isOrigin(base), issuer == base.origin else {
+            throw AtprotoError.unsafeEndpoint
+        }
+        let metadata = try await network.getJSON(AuthorizationServerMetadata.self, base.appendingPathComponent(".well-known/oauth-authorization-server"))
         // Against mix-up attacks.
         guard metadata.issuer == issuer else { throw AtprotoError.invalid("\(issuer) describes itself as \(metadata.issuer)") }
+        // The same verified issuer must handle the browser, PAR, exchange,
+        // refresh and revocation. Metadata cannot redirect a token elsewhere.
+        let endpoints = [metadata.authorization_endpoint, metadata.token_endpoint,
+                         metadata.pushed_authorization_request_endpoint, metadata.revocation_endpoint]
+        for endpoint in endpoints.compactMap({ $0 }) {
+            guard let url = URL(string: endpoint), PublicHTTP.allows(url), url.origin == issuer else {
+                throw AtprotoError.unsafeEndpoint
+            }
+        }
+        guard metadata.authorization_response_iss_parameter_supported == true else {
+            throw AtprotoError.invalid("issuer confirmation required")
+        }
         return metadata
     }
 
