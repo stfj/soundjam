@@ -475,11 +475,7 @@ fn run() -> Result<()> {
     // of the files and of the channel that receives links.
     drop(guard);
     drop(runtime);
-    if let Some(program) = am_ui::take_restart() {
-        if let Err(error) = std::process::Command::new(&program).spawn() {
-            tracing::error!(%error, "the new version can't be started");
-        }
-    }
+    am_ui::restart_after_exit();
     result.map_err(|e| anyhow::anyhow!("ui: {e}"))
 }
 

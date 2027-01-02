@@ -1,9 +1,10 @@
 //! Updates from the releases on GitHub.
 //!
 //! Use GitHub's anonymous releases API for the configured public repository.
-//! Windows can install a matching executable with a digest on request.
+//! macOS installs a notarized app bundle. Windows replaces the executable.
 //! Other platforms open the GitHub release page.
 
+#[cfg(any(not(target_os = "macos"), test))]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,9 @@ use futures_util::StreamExt;
 use reqwest::header::{HeaderValue, ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 use crate::lang::{fill, tr};
 use crate::{App, Message, Task};
@@ -48,7 +52,24 @@ const LINES: usize = 200;
 const LARGEST: u64 = 300 * 1024 * 1024;
 
 /// Set once the new program is in place: the one to start when this one closes.
-static RESTART: parking_lot::Mutex<Option<PathBuf>> = parking_lot::Mutex::new(None);
+static RESTART: parking_lot::Mutex<Option<Installation>> = parking_lot::Mutex::new(None);
+
+#[derive(Debug, Clone)]
+pub struct Installation {
+    program: PathBuf,
+    #[cfg(target_os = "macos")]
+    previous: Option<Arc<tempfile::TempDir>>,
+}
+
+impl Installation {
+    fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            #[cfg(target_os = "macos")]
+            previous: None,
+        }
+    }
+}
 
 /// A release newer than this program.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +84,26 @@ pub struct Release {
 }
 
 impl Release {
+    #[cfg(test)]
+    pub(crate) fn preview(version: &str) -> Self {
+        Self {
+            version: version.into(),
+            page: String::new(),
+            notes: vec![],
+            asset: None,
+        }
+    }
+
+    pub(crate) fn action(&self) -> &'static str {
+        if !self.installs_itself() {
+            tr("Download")
+        } else if cfg!(target_os = "macos") {
+            tr("Update")
+        } else {
+            tr("Install Now")
+        }
+    }
+
     pub(crate) fn installs_itself(&self) -> bool {
         self.asset.is_some()
     }
@@ -85,6 +126,7 @@ pub(crate) enum Line {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Asset {
+    version: String,
     url: String,
     sha256: String,
     size: u64,
@@ -104,7 +146,9 @@ pub enum UpdateMessage {
     Install,
     Cancel,
     Progress(u8),
-    Downloaded(Result<(), String>),
+    Downloaded(Result<Installation, String>),
+    Restart,
+    OpenRelease,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -115,6 +159,8 @@ pub(crate) enum Status {
     Latest,
     Available(Release),
     Downloading(Release, u8),
+    /// The update is installed, but playback continues until the user restarts.
+    Installed(String),
     /// The new program is in place and the window has to close.
     Ready,
     Failed(String),
@@ -125,6 +171,8 @@ pub(crate) struct Updater {
     pub status: Status,
     /// Whether the question is on screen.
     pub asking: bool,
+    pub install_error: Option<String>,
+    installed: Option<Installation>,
     checked: Option<Instant>,
     in_flight: bool,
     // Keep the parsed result with its validator, never the full HTTP body.
@@ -157,6 +205,8 @@ fn newer(latest: &str, current: &str) -> bool {
 /// The name of the program in a release, for the computers that can replace it.
 fn asset_name(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
+        ("macos", "aarch64") => Some("Soundjam-{version}-macos-arm64.zip"),
+        ("macos", "x86_64") => Some("Soundjam-{version}-macos-x64.zip"),
         ("windows", "x86_64") => Some("apple-music-rust-windows-x64.exe"),
         ("windows", "aarch64") => Some("apple-music-rust-windows-arm64.exe"),
         _ => None,
@@ -206,10 +256,12 @@ fn read_release(
     {
         return Err("Unexpected GitHub release link.".into());
     }
+    let version = release.tag_name.trim_start_matches('v').to_string();
     let asset = match wanted {
         None => None,
         // A release still being filled has no program for this computer yet.
         Some(wanted) => {
+            let wanted = wanted.replace("{version}", &version);
             let Some(found) = release.assets.into_iter().find(|a| a.name == wanted) else {
                 return Ok(None);
             };
@@ -218,18 +270,20 @@ fn read_release(
                 .digest
                 .as_deref()
                 .and_then(|d| d.strip_prefix("sha256:"))
-                .filter(|_| {
-                    found.size <= LARGEST
+                .filter(|digest| {
+                    digest.len() == 64
+                        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                        && (1..=LARGEST).contains(&found.size)
                         && found.browser_download_url == format!("{base}/download/{tag}/{wanted}")
                 })
                 .map(|sha256| Asset {
+                    version: version.clone(),
                     url: found.browser_download_url.clone(),
                     sha256: sha256.to_ascii_lowercase(),
                     size: found.size,
                 })
         }
     };
-    let version = release.tag_name.trim_start_matches('v').to_string();
     let lines = note_lines(release.body.as_deref().unwrap_or_default());
     let notes = vec![Note {
         version: version.clone(),
@@ -410,18 +464,38 @@ async fn check(
         read_notes(&body, VERSION, &release.version)
     }
     .await;
-    match notes {
-        Ok(notes) => release.notes = notes,
+    let tag = match notes {
+        Ok(notes) => {
+            release.notes = notes;
+            tag
+        }
         Err(error) => {
             // Leave the validator out so missing notes can be retried.
             tracing::info!(%error, "earlier release notes not read");
-            return Ok((Some(release), None));
+            None
+        }
+    };
+    #[cfg(target_os = "macos")]
+    if release.installs_itself() {
+        // The public page also serves browsers and older apps that need a ZIP.
+        for note in &mut release.notes {
+            note.lines.retain(
+                |line| !matches!(line, Line::Text(text) if text.starts_with("Download Soundjam ")),
+            );
+            if let Some(at) = note
+                .lines
+                .iter()
+                .position(|line| matches!(line, Line::Heading(text) if text == "Install on Mac"))
+            {
+                note.lines.truncate(at);
+            }
         }
     }
     Ok((Some(release), tag))
 }
 
 /// `program` with `.ending` after its whole name.
+#[cfg(any(not(target_os = "macos"), test))]
 fn beside(program: &Path, ending: &str) -> PathBuf {
     let mut name = OsString::from(program.as_os_str());
     name.push(".");
@@ -432,6 +506,7 @@ fn beside(program: &Path, ending: &str) -> PathBuf {
 /// Puts `new` where `program` is. Windows doesn't let a running program be written
 /// over, but lets it be renamed: it stays as `.old` until the next start. When the
 /// new file can't take its place, the old one goes back.
+#[cfg(any(not(target_os = "macos"), test))]
 fn replace(program: &Path, new: &Path) -> std::io::Result<()> {
     let old = beside(program, "old");
     let _ = std::fs::remove_file(&old);
@@ -444,12 +519,13 @@ fn replace(program: &Path, new: &Path) -> std::io::Result<()> {
 }
 
 /// Downloads the program beside this one, checks it and puts it in its place.
+#[cfg(not(target_os = "macos"))]
 async fn install(
     asset: Asset,
     program: PathBuf,
     cancel: Arc<AtomicBool>,
     progress: tokio::sync::mpsc::UnboundedSender<UpdateMessage>,
-) -> Result<(), String> {
+) -> Result<Installation, String> {
     let new = beside(&program, "new");
     let http = client(reqwest::redirect::Policy::limited(5))?;
     let result = download(&http, &asset, &new, &cancel, &progress).await;
@@ -466,13 +542,10 @@ async fn install(
     } else {
         result
     };
-    match result {
-        Ok(()) => *RESTART.lock() = Some(program),
-        Err(_) => {
-            let _ = tokio::fs::remove_file(&new).await;
-        }
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&new).await;
     }
-    result
+    result.map(|()| Installation::new(program))
 }
 
 async fn download(
@@ -532,6 +605,10 @@ fn installing(asset: Asset, program: PathBuf, cancel: Arc<AtomicBool>) -> Task<M
     let messages = futures_util::stream::once(async move {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
+            #[cfg(target_os = "macos")]
+            let result =
+                macos::install(VERSION.to_owned(), asset, program, cancel, sender.clone()).await;
+            #[cfg(not(target_os = "macos"))]
             let result = install(asset, program, cancel, sender.clone()).await;
             let _ = sender.send(UpdateMessage::Downloaded(result));
         });
@@ -567,20 +644,35 @@ fn postpone(folder: &Path, version: &str, now: u64) -> std::io::Result<()> {
 
 /// Removes what the last update left beside the program.
 pub fn clean_up() {
-    if !cfg!(windows) || !enabled() {
-        return;
-    }
-    let Ok(program) = std::env::current_exe() else {
-        return;
-    };
-    for ending in ["old", "new"] {
-        let _ = std::fs::remove_file(beside(&program, ending));
+    #[cfg(windows)]
+    {
+        if !enabled() {
+            return;
+        }
+        let Ok(program) = std::env::current_exe() else {
+            return;
+        };
+        for ending in ["old", "new"] {
+            let _ = std::fs::remove_file(beside(&program, ending));
+        }
     }
 }
 
-/// The new program to start, once this one has closed everything.
-pub fn take_restart() -> Option<PathBuf> {
-    RESTART.lock().take()
+/// Called only after playback has shut down and the instance lock is released.
+pub fn restart_after_exit() {
+    let Some(install) = RESTART.lock().take() else {
+        return;
+    };
+    let start = || std::process::Command::new(&install.program).spawn();
+    if let Err(error) = start() {
+        tracing::error!(%error, "the new version can't be started");
+        #[cfg(target_os = "macos")]
+        if install.previous.is_some() {
+            if let Err(error) = macos::rollback(&install).and_then(|()| start()) {
+                tracing::error!(%error, "cannot restore and restart the previous app");
+            }
+        }
+    }
 }
 
 impl Updater {
@@ -591,7 +683,7 @@ impl Updater {
             && !self.asking
             && !matches!(
                 self.status,
-                Status::Checking | Status::Downloading(..) | Status::Ready
+                Status::Checking | Status::Downloading(..) | Status::Installed(_) | Status::Ready
             )
     }
 }
@@ -599,7 +691,7 @@ impl Updater {
 impl App {
     /// Closes the window so that `program` starts in its place.
     pub(crate) fn restart_into(&mut self, program: PathBuf) {
-        *RESTART.lock() = Some(program);
+        *RESTART.lock() = Some(Installation::new(program));
         self.updater.status = Status::Ready;
     }
 
@@ -628,7 +720,10 @@ impl App {
             UpdateMessage::Check { asked } => {
                 if matches!(
                     self.updater.status,
-                    Status::Checking | Status::Downloading(..) | Status::Ready
+                    Status::Checking
+                        | Status::Downloading(..)
+                        | Status::Installed(_)
+                        | Status::Ready
                 ) {
                     return Task::none();
                 }
@@ -659,7 +754,10 @@ impl App {
                     release
                 });
                 // A download started while the answer was on its way.
-                if matches!(self.updater.status, Status::Downloading(..) | Status::Ready) {
+                if matches!(
+                    self.updater.status,
+                    Status::Downloading(..) | Status::Installed(_) | Status::Ready
+                ) {
                     return Task::none();
                 }
                 // A silent check that finds nothing, or fails, doesn't take
@@ -669,6 +767,7 @@ impl App {
                 match result {
                     Ok(Some(release)) => {
                         let folder = &self.services.paths.data_dir;
+                        self.updater.install_error = None;
                         self.updater.asking = asked || !postponed(folder, &release.version, now());
                         self.updater.status = Status::Available(release);
                     }
@@ -700,12 +799,31 @@ impl App {
                     self.put_off_update();
                     return self.open_link(&release.page);
                 };
+                self.updater.install_error = None;
                 self.updater.asking = true;
                 self.updater.cancel = Arc::default();
                 self.updater.status = Status::Downloading(release, 0);
                 return installing(asset, program, self.updater.cancel.clone());
             }
+            UpdateMessage::OpenRelease => {
+                if let Status::Available(release) = &self.updater.status {
+                    let page = release.page.clone();
+                    self.updater.asking = false;
+                    self.put_off_update();
+                    return self.open_link(&page);
+                }
+            }
+            UpdateMessage::Restart => {
+                if let Some(installation) = self.updater.installed.take() {
+                    *RESTART.lock() = Some(installation);
+                    self.updater.asking = false;
+                    self.updater.status = Status::Ready;
+                }
+            }
             UpdateMessage::Cancel => {
+                if !matches!(self.updater.status, Status::Downloading(..)) {
+                    return Task::none();
+                }
                 self.updater.cancel.store(true, Ordering::Relaxed);
                 self.updater.asking = false;
                 self.put_off_update();
@@ -721,14 +839,24 @@ impl App {
                 };
                 self.updater.asking = false;
                 match result {
-                    Ok(()) => self.updater.status = Status::Ready,
+                    Ok(installation) if cfg!(target_os = "macos") => {
+                        self.updater.installed = Some(installation);
+                        self.updater.asking = true;
+                        self.updater.status = Status::Installed(release.version);
+                    }
+                    Ok(installation) => {
+                        *RESTART.lock() = Some(installation);
+                        self.updater.status = Status::Ready;
+                    }
                     // Stopped by the user: the release is still there.
                     Err(error) if error.is_empty() => {
                         self.updater.status = Status::Available(release);
                     }
                     Err(error) => {
                         tracing::warn!(%error, "update not installed");
-                        self.error = Some(fill("Update not installed: {0}", &[&error]));
+                        self.updater.install_error =
+                            Some(fill("Update not installed: {0}", &[&error]));
+                        self.updater.asking = true;
                         self.updater.status = Status::Available(release);
                         self.put_off_update();
                     }
@@ -911,6 +1039,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("download");
         let mut asset = Asset {
+            version: "1.0.0".into(),
             url,
             size: body.len() as u64,
             sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
@@ -954,8 +1083,10 @@ mod tests {
     fn release(tag: &str, digest: &str) -> Vec<u8> {
         format!(
             r#"{{"tag_name":"{tag}","html_url":"https://github.com/stfj/soundjam/releases/tag/{tag}",
-            "assets":[{{"name":"apple-music-rust-windows-x64.exe","size":3,
-            "browser_download_url":"https://github.com/stfj/soundjam/releases/download/{tag}/apple-music-rust-windows-x64.exe","digest":{digest}}}]}}"#
+            "assets":[{{"name":"Soundjam-{version}-macos-arm64.zip","size":3,
+            "browser_download_url":"https://github.com/stfj/soundjam/releases/download/{tag}/Soundjam-{version}-macos-arm64.zip","digest":{digest}}},
+            {{"name":"apple-music-rust-windows-x64.exe","size":3,
+            "browser_download_url":"https://github.com/stfj/soundjam/releases/download/{tag}/apple-music-rust-windows-x64.exe","digest":{digest}}}]}}"#, version=tag.trim_start_matches('v')
         )
         .into_bytes()
     }
@@ -963,10 +1094,10 @@ mod tests {
     #[test]
     fn a_release_is_read() {
         let windows = asset_name("windows", "x86_64");
-        let body = release("v0.2.0", r#""sha256:ABCD""#);
+        let body = release("v0.2.0", &format!(r#""sha256:{}""#, "ABCD".repeat(16)));
         let found = read_release(&body, "0.1.4", windows).unwrap().unwrap();
         assert_eq!(found.version, "0.2.0");
-        assert_eq!(found.asset.unwrap().sha256, "abcd");
+        assert_eq!(found.asset.unwrap().sha256, "abcd".repeat(16));
 
         // Without a digest, or on Linux, the page is offered instead.
         let body = release("v0.2.0", "null");
@@ -979,6 +1110,68 @@ mod tests {
         assert_eq!(read_release(&body, "0.2.0", windows).unwrap(), None);
         let arm = asset_name("windows", "aarch64");
         assert_eq!(read_release(&body, "0.1.4", arm).unwrap(), None);
+    }
+
+    #[test]
+    fn mac_chooses_the_exact_versioned_archive_and_requires_a_digest() {
+        let mac = asset_name("macos", "aarch64");
+        let body = release("0.2.15", &format!(r#""sha256:{}""#, "ABCD".repeat(16)));
+        let offer = |bytes: &[u8]| read_release(bytes, "0.2.14", mac).unwrap().unwrap();
+        let asset = offer(&body).asset.unwrap();
+        assert_eq!(asset.version, "0.2.15");
+        assert!(asset
+            .url
+            .ends_with("/0.2.15/Soundjam-0.2.15-macos-arm64.zip"));
+        assert!(read_release(&body, "0.2.14", asset_name("macos", "x86_64"))
+            .unwrap()
+            .is_none());
+        for digest in ["null", r#""sha256:1234""#, r#""sha512:abcd""#] {
+            assert!(!offer(&release("0.2.15", digest)).installs_itself());
+        }
+        let mut json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        json["assets"][0]["browser_download_url"] = "https://example.org/untrusted.zip".into();
+        assert!(!offer(&serde_json::to_vec(&json).unwrap()).installs_itself());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn installing_does_not_interrupt_playback_or_restart_until_asked() {
+        let (mut app, _) = App::new(crate::glass::preview_tests::services().await);
+        let release = read_release(&release("v99.0.0", "null"), VERSION, None)
+            .unwrap()
+            .unwrap();
+        app.updater.status = Status::Downloading(release.clone(), 0);
+        drop(app.update_updater(UpdateMessage::Progress(46)));
+        assert_eq!(app.updater.status, Status::Downloading(release.clone(), 46));
+        drop(app.update_updater(UpdateMessage::Downloaded(Err("invalid signature".into()))));
+        assert!(app.updater.asking);
+        assert!(app
+            .updater
+            .install_error
+            .as_ref()
+            .unwrap()
+            .contains("invalid signature"));
+        assert_eq!(app.updater.status, Status::Available(release.clone()));
+        app.updater.status = Status::Downloading(release, 100);
+        let path = PathBuf::from("/Applications/Soundjam.app/Contents/MacOS/Soundjam");
+        drop(
+            app.update_updater(UpdateMessage::Downloaded(Ok(Installation::new(
+                path.clone(),
+            )))),
+        );
+        assert!(app.updater.asking);
+        assert_eq!(app.updater.status, Status::Installed("99.0.0".into()));
+        assert!(RESTART.lock().is_none());
+        drop(app.update_updater(UpdateMessage::Later));
+        assert!(!app.updater.asking);
+        app.updater.checked = Some(Instant::now() - EVERY);
+        assert!(!app.update_due());
+        drop(app.update_updater(UpdateMessage::Check { asked: true }));
+        assert!(!app.updater.in_flight);
+        drop(app.update_updater(UpdateMessage::Restart));
+        assert_eq!(app.updater.status, Status::Ready);
+        assert_eq!(RESTART.lock().take().unwrap().program, path);
+        app.services.engine.shutdown();
     }
 
     #[test]

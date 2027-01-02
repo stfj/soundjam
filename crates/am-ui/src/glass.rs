@@ -1523,11 +1523,42 @@ impl GlassApp {
         let mut open = true;
         match &app.updater.status {
             Status::Available(release) => {
-                let action = if release.installs_itself() {
-                    tr("Install Now")
-                } else {
-                    tr("Download")
-                };
+                let action = release.action();
+                if let Some(error) = &app.updater.install_error {
+                    let mut choice = None;
+                    let width = 340.0_f32.min(ctx.screen.width() - 24.0);
+                    modal(ctx, Id::new("update-error"), &mut open, width, |ui| {
+                        ui.align = Align::Center;
+                        ui.subheading(tr("Update"));
+                        let style = TextStyle::new(ui.ctx.theme.body_size).align(TextAlign::Center);
+                        ui.styled_text(error, style, ui.surface.secondary_color());
+                        ui.space(8.0);
+                        let width = ui.available_width();
+                        if ui
+                            .add(
+                                Button::new(tr("Try Again"))
+                                    .kind(ButtonKind::Prominent)
+                                    .width(width),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(UpdateMessage::Install);
+                        }
+                        if ui
+                            .add(Button::new(tr("Download Manually")).width(width))
+                            .clicked()
+                        {
+                            choice = Some(UpdateMessage::OpenRelease);
+                        }
+                        if ui.add(Button::new(tr("Close")).width(width)).clicked() {
+                            choice = Some(UpdateMessage::Later);
+                        }
+                    });
+                    if let Some(choice) = choice.or((!open).then_some(UpdateMessage::Later)) {
+                        self.send(Message::Update(choice));
+                    }
+                    return true;
+                }
                 // One button under the other: side by side, "later" doesn't fit
                 // in every language.
                 let mut choice = None;
@@ -1571,16 +1602,55 @@ impl GlassApp {
                 }
             }
             Status::Downloading(release, percent) => {
-                let choice = alert(
+                let mut cancel = false;
+                let width = 340.0_f32.min(ctx.screen.width() - 24.0);
+                modal(
                     ctx,
                     Id::new(("update-download", release.version.as_str())),
                     &mut open,
-                    &fill("Downloading the update… {0}%", &[percent]),
-                    tr("The app restarts by itself when the download is finished."),
-                    &[tr("Cancel")],
+                    width,
+                    |ui| {
+                        ui.align = Align::Center;
+                        ui.subheading(&format!("Soundjam {}", release.version));
+                        let text = if *percent == 100 {
+                            tr("Verifying update…").to_string()
+                        } else {
+                            fill("Downloading the update… {0}%", &[percent])
+                        };
+                        let style = TextStyle::new(ui.ctx.theme.body_size).align(TextAlign::Center);
+                        ui.styled_text(&text, style, ui.surface.secondary_color());
+                        ui.space(6.0);
+                        let _ = ui.progress(f32::from(*percent) / 100.0);
+                        ui.space(8.0);
+                        if cfg!(windows) {
+                            ui.styled_text(
+                                tr("The app restarts by itself when the download is finished."),
+                                style,
+                                ui.surface.secondary_color(),
+                            );
+                        }
+                        cancel = ui
+                            .add(Button::new(tr("Cancel")).width(ui.available_width()))
+                            .clicked();
+                    },
                 );
-                if choice.is_some() || !open {
+                if cancel || !open {
                     self.send(Message::Update(UpdateMessage::Cancel));
+                }
+            }
+            Status::Installed(version) => {
+                let choice = alert(
+                    ctx,
+                    Id::new("update-installed"),
+                    &mut open,
+                    &fill("Soundjam {0} is installed.", &[version]),
+                    tr("Restart when you’re ready to use the new version."),
+                    &[tr("Keep Listening"), tr("Restart")],
+                );
+                if choice == Some(1) {
+                    self.send(Message::Update(UpdateMessage::Restart));
+                } else if choice.is_some() || !open {
+                    self.send(Message::Update(UpdateMessage::Later));
                 }
             }
             _ => return false,
@@ -2637,6 +2707,37 @@ pub(crate) mod preview_tests {
     mod square_covers;
     use super::*;
     use rust_glass::headless::Headless;
+
+    #[tokio::test]
+    #[ignore = "GPU preview of update prompts"]
+    async fn update_preview() {
+        use crate::update::{Release, Status};
+        let services = services().await;
+        for (w, h) in [(760, 550), (390, 620)] {
+            let mut app = preview_app(services.clone());
+            let mut host = Headless::new(w, h, 1.).unwrap();
+            app.setup(&mut host.ctx);
+            let version = "0.2.16".to_string();
+            let release = Release::preview(&version);
+            for (name, status) in [
+                ("progress", Status::Downloading(release.clone(), 56)),
+                ("verify", Status::Downloading(release.clone(), 100)),
+                ("installed", Status::Installed(version.clone())),
+                ("error", Status::Available(release.clone())),
+            ] {
+                {
+                    let mut state = app.app.lock();
+                    state.dark = w > 400;
+                    state.updater.asking = true;
+                    state.updater.status = status;
+                    state.updater.install_error = (name=="error").then(|| "Update not installed: Soundjam couldn’t verify the app signature or version.".to_string());
+                }
+                host.settle(&mut app, 0.55);
+                save_preview(&host, w, h, &format!("update-{w}-{name}"));
+            }
+        }
+        services.engine.shutdown();
+    }
 
     fn artwork() -> am_core::Artwork {
         am_core::Artwork {

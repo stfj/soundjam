@@ -115,13 +115,28 @@ Soundjam checks stable releases from `stfj/soundjam` on launch, every five minut
 on demand in General settings. The update source is pinned by `RELEASE_REPOSITORY` in
 `crates/am-ui/src/update.rs`. Changing Cargo metadata or Git remotes leaves it unchanged.
 
-Checks use the public GitHub API without a token or GitHub CLI. On macOS and Linux,
-Download opens the release in the browser. Windows can install matching executables
-on request after verifying the digest.
+Checks use the public GitHub API without a token or GitHub CLI. On macOS, Update
+downloads the matching `Soundjam-<version>-macos-arm64.zip` (or `macos-x64`) and checks
+GitHub’s asset size and SHA-256 digest. Keep using the versioned ZIP from the Mac
+release process above. Soundjam checks the app’s version, architecture, Developer ID,
+signing team and notarization before swapping the whole bundle in its current folder.
+The running copy stays available until quit. Restart shuts down playback and reopens
+the new app. Keep Listening leaves Restart available under General → Updates.
+
+Use a writable Applications folder. If the update fails, the prompt offers another
+attempt or a manual download. Versions up to 0.2.15 need one last manual replacement
+to get the built-in updater. Linux uses the release page. Windows installs matching
+executables on request after checking the digest.
 
 Run `cargo test -p am-ui --lib update::` for local fixtures. Run
 `cargo test -p am-ui --lib check_public_github_releases -- --ignored` for the live
-read-only public check.
+read-only public check. On a Mac, test the whole update and rollback against the
+latest public build using a disposable copy of a signed older release.
+
+```sh
+SOUNDJAM_TEST_OLD_APP="$PWD/dist/0.2.14/Soundjam.app" \
+  cargo test -p am-ui --lib signed_mac_upgrade -- --ignored --nocapture
+```
 
 ## Artist release alerts
 

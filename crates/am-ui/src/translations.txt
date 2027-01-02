@@ -12020,6 +12020,97 @@ pt A verificar…
 ko 확인 중…
 tr Denetleniyor…
 
+Restart
+it Riavvia
+zh-Hans 重新启动
+zh-Hant 重新啟動
+ja 再起動
+es Reiniciar
+fr Redémarrer
+de Neu starten
+ru Перезапустить
+pt Reiniciar
+ko 재시작
+tr Yeniden Başlat
+
+Verifying update…
+it Verifica dell’aggiornamento…
+zh-Hans 正在验证更新…
+zh-Hant 正在驗證更新項目…
+ja アップデートを検証中…
+es Verificando la actualización…
+fr Vérification de la mise à jour…
+de Update wird überprüft…
+ru Проверка обновления…
+pt A verificar a atualização…
+ko 업데이트 확인 중…
+tr Güncelleme doğrulanıyor…
+
+Soundjam {0} is installed.
+it Soundjam {0} è installato.
+zh-Hans 已安装 Soundjam {0}。
+zh-Hant 已安裝 Soundjam {0}。
+ja Soundjam {0} をインストールしました。
+es Se ha instalado Soundjam {0}.
+fr Soundjam {0} est installé.
+de Soundjam {0} ist installiert.
+ru Soundjam {0} установлен.
+pt O Soundjam {0} foi instalado.
+ko Soundjam {0} 설치가 완료되었습니다.
+tr Soundjam {0} yüklendi.
+
+Restart when you’re ready to use the new version.
+it Riavvia quando vuoi usare la nuova versione.
+zh-Hans 准备好使用新版本时，请重新启动应用。
+zh-Hant 準備好使用新版本時，請重新啟動 App。
+ja 新しいバージョンを使うには、アプリを再起動してください。
+es Reinicia la aplicación cuando quieras usar la nueva versión.
+fr Redémarrez l’application quand vous voudrez utiliser la nouvelle version.
+de Starte die App neu, wenn du die neue Version verwenden möchtest.
+ru Перезапустите приложение, когда будете готовы использовать новую версию.
+pt Reinicie a aplicação quando quiser utilizar a nova versão.
+ko 새 버전을 사용하려면 앱을 다시 시작하세요.
+tr Yeni sürümü kullanmaya hazır olduğunuzda uygulamayı yeniden başlatın.
+
+Download Manually
+it Scarica manualmente
+zh-Hans 手动下载
+zh-Hant 手動下載
+ja 手動でダウンロード
+es Descargar manualmente
+fr Télécharger manuellement
+de Manuell laden
+ru Скачать вручную
+pt Descarregar manualmente
+ko 수동 다운로드
+tr Elle İndir
+
+Move Soundjam to Applications and try again.
+it Sposta Soundjam in Applicazioni e riprova.
+zh-Hans 请将 Soundjam 移到“应用程序”后重试。
+zh-Hant 請將 Soundjam 移至「應用程式」後再試一次。
+ja Soundjam を「アプリケーション」に移動してからもう一度お試しください。
+es Mueve Soundjam a Aplicaciones e inténtalo de nuevo.
+fr Déplacez Soundjam dans Applications et réessayez.
+de Verschiebe Soundjam in den Ordner Programme und versuche es erneut.
+ru Переместите Soundjam в папку «Программы» и повторите попытку.
+pt Mova o Soundjam para Aplicações e tente novamente.
+ko Soundjam을 응용 프로그램 폴더로 옮기고 다시 시도하세요.
+tr Soundjam’i Uygulamalar klasörüne taşıyıp tekrar deneyin.
+
+Soundjam couldn’t verify the app signature or version.
+it Soundjam non ha potuto verificare la firma o la versione dell’app.
+zh-Hans Soundjam 无法验证应用的签名或版本。
+zh-Hant Soundjam 無法驗證 App 的簽章或版本。
+ja Soundjam はアプリの署名またはバージョンを確認できませんでした。
+es Soundjam no ha podido verificar la firma o la versión de la aplicación.
+fr Soundjam n’a pas pu vérifier la signature ou la version de l’application.
+de Soundjam konnte die Signatur oder Version der App nicht überprüfen.
+ru Soundjam не удалось проверить подпись или версию приложения.
+pt O Soundjam não conseguiu verificar a assinatura ou a versão da aplicação.
+ko Soundjam이 앱 서명 또는 버전을 확인할 수 없습니다.
+tr Soundjam uygulamanın imzasını veya sürümünü doğrulayamadı.
+
 Install Now
 it Installa ora
 zh-Hans 立即安装
