@@ -764,7 +764,16 @@ impl GlassApp {
                 let at = place(rect(40.7, y + baseline, 0.0, 0.0)).min;
                 let style = TextStyle::new(size * unit).weight(weight);
                 let color = Color::white(alpha * shown);
-                tilted_text(ui, column, text, at, room, &style, color);
+                let end = tilted_text(ui, column, text, at, room, &style, color);
+                if weight == Weight::Medium {
+                    let bounds = column.bounds(rect(
+                        at.x,
+                        at.y - size * unit,
+                        end - at.x,
+                        size * unit * 1.3,
+                    ));
+                    self.immersive_artist(ui, id, bounds, track);
+                }
             }
             if response.clicked {
                 self.send(app.play_queue_row(index));
@@ -1045,7 +1054,16 @@ impl GlassApp {
         ] {
             let at = card.min + vec2(55.7, baseline) * unit;
             let style = TextStyle::new(size * unit).weight(weight);
-            tilted_text(ui, tilt, text, at, room, &style, color.fade(shown));
+            let end = tilted_text(ui, tilt, text, at, room, &style, color.fade(shown));
+            if weight == Weight::Medium && !app.on_radio() {
+                let bounds = tilt.bounds(rect(
+                    at.x,
+                    at.y - size * unit,
+                    end - at.x,
+                    size * unit * 1.3,
+                ));
+                self.immersive_artist(ui, id, bounds, track);
+            }
         }
         // They tell whether the music plays: still while it is paused.
         let phase = self.big_player.immersive.beat;
@@ -1188,6 +1206,23 @@ impl GlassApp {
             let layout = ui.layout_text(&fitted, &TextStyle::new(size).weight(weight));
             let at = vec2(centre.x - layout.size.x * 0.5, centre.y + side * 0.5 + y);
             ui.painter().text(at, &layout, Color::white(alpha * shown));
+            if weight == Weight::Regular && !app.on_radio() {
+                self.immersive_artist(
+                    ui,
+                    ui.make_id("cover-flow"),
+                    Rect::from_min_size(at, layout.size),
+                    now,
+                );
+            }
+        }
+    }
+
+    fn immersive_artist(&mut self, ui: &mut Ui, id: Id, area: Rect, track: &am_core::Track) {
+        if !track.artist.is_empty()
+            && super::social::hit(ui, id.with("artist"), area, &track.artist, 4.).clicked
+        {
+            self.big_player.open = false;
+            self.open_track_artist(track);
         }
     }
 

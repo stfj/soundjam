@@ -1,7 +1,11 @@
 //! Friends is a private listening inbox. Only the group identity and read
 //! markers live on disk. Each writer owns their posts in the same AT space.
 mod art;
+mod avatars;
 mod bridge;
+mod follows;
+mod hearts;
+pub use follows::FollowPage;
 mod playback;
 mod share;
 use crate::{App, Message, Screen, Task};
@@ -71,6 +75,11 @@ fn text(s: &str, max: usize) -> String {
         .chars()
         .take(max)
         .collect()
+}
+impl Song {
+    pub fn matches(&self, track: &Track) -> bool {
+        playback::same(track, self)
+    }
 }
 impl From<&Track> for Song {
     fn from(t: &Track) -> Self {
@@ -168,6 +177,8 @@ pub struct Post {
     pub music: Option<Music>,
     pub thread: Option<String>,
     pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heart: Option<bool>,
 }
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -184,9 +195,16 @@ impl Entry {
             return None;
         }
         let post: Post = serde_json::from_str(&row.payload).ok()?;
-        let valid = match (&post.music, &post.thread) {
-            (Some(m), None) => m.valid() && post.parent.is_none(),
-            (None, Some(root)) => {
+        let valid = match (&post.music, &post.thread, post.heart) {
+            (None, Some(root), Some(_)) => {
+                post.note.is_empty()
+                    && post.parent.is_none()
+                    && !root.is_empty()
+                    && root.len() <= MAX_ENTRY_ID
+                    && row.key == hearts::key(root)
+            }
+            (Some(m), None, None) => m.valid() && post.parent.is_none(),
+            (None, Some(root), None) => {
                 !post.note.trim().is_empty()
                     && root.len() <= MAX_ENTRY_ID
                     && post
@@ -243,6 +261,7 @@ pub enum Op {
     Remove,
     Sync,
     Post,
+    Heart,
 }
 impl Op {
     pub fn label(self) -> &'static str {
@@ -255,6 +274,7 @@ impl Op {
             Self::Remove => "Removing friend…",
             Self::Sync => "Checking for new music…",
             Self::Post => "Sending…",
+            Self::Heart => "Updating heart…",
         }
     }
 }
@@ -268,9 +288,12 @@ pub struct Friends {
     pub busy: Option<Op>,
     pub page: Page,
     pub filter: Filter,
+    /// Explicit inbox selections scroll to the top. Background sync does not.
+    pub inbox_scroll_request: u64,
     pub members: Vec<Author>,
     pub sync_problems: BTreeMap<String, &'static str>,
     pub handle: String,
+    follows: follows::Following,
     /// Kept separate from background sync messages while the form is open.
     pub add_result: Option<Result<String, String>>,
     pub status: String,
@@ -283,6 +306,8 @@ pub struct Friends {
     pub parent: Option<String>,
     pub remove: Option<String>,
     pending: Option<Entry>,
+    pending_heart: Option<Entry>,
+    hearts: BTreeMap<String, Vec<String>>,
     revisions: BTreeMap<String, String>,
     pub entries: BTreeMap<String, Entry>,
     pub threads: Vec<String>,
@@ -291,6 +316,11 @@ pub struct Friends {
     pub tracks: Vec<Track>,
     /// The covers asked for, by thread: `None` until one is found.
     covers: BTreeMap<String, Option<am_core::Artwork>>,
+    pub matched_songs: BTreeMap<String, Track>,
+    avatars: BTreeMap<String, avatars::Avatar>,
+    /// Feed order before opening a thread marks it read and moves it in All.
+    following_songs: Vec<String>,
+    playback: playback::Playback,
     pub matching: bool,
     match_id: u64,
     cancel_match: Option<oneshot::Sender<()>>,
@@ -306,8 +336,10 @@ pub enum Action {
     Page(Page),
     Filter(Filter),
     Handle(String),
+    FollowPage(String, Result<FollowPage, ()>),
     Note(String),
     Reply(String),
+    Heart(String),
     Parent(Option<String>),
     Request(Op),
     Confirm(Option<String>),
@@ -318,12 +350,16 @@ pub enum Action {
     Discard,
     Listen(bool),
     Matched(u64, bool, Vec<Track>),
+    NextSong(u64, String, Option<Box<Track>>),
+    Avatar(String),
+    Profile(String, Result<Option<am_core::Artwork>, ()>),
     Save,
     Search(String),
     Open(Kind, String),
     /// A share has come into view: find its cover.
     Cover(String),
     Covered(String, Option<am_core::Artwork>),
+    SongDetails(String, Box<Track>),
 }
 fn msg(action: Action) -> Message {
     Message::Friends(Box::new(action))
@@ -378,18 +414,57 @@ impl Friends {
     pub fn connected(&self) -> bool {
         self.owner().is_some() && self.account().is_some() && !self.members.is_empty()
     }
-    pub fn inbox_label(&self) -> String {
-        if self.unread.is_empty() {
-            "Friends".into()
+    /// All starts with exactly the rows in New, even when another client
+    /// delivered an older post. Keep activity order within each group.
+    pub fn inbox_threads(&self) -> impl Iterator<Item = &String> {
+        self.filtered_threads(self.filter)
+    }
+    fn filtered_threads(&self, filter: Filter) -> impl Iterator<Item = &String> {
+        let unread = self.threads.iter().filter(|id| self.unread.contains(*id));
+        let count = if filter == Filter::Sent {
+            0
         } else {
-            format!("Friends   ·   {}", self.unread.len())
+            self.unread.len()
+        };
+        let rest = self.threads.iter().filter(move |id| match filter {
+            Filter::All => !self.unread.contains(*id),
+            Filter::New => false,
+            Filter::Sent => self.entries[*id].did == self.me(),
+        });
+        unread.take(count).chain(rest)
+    }
+    fn select_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.limit = 30;
+        self.inbox_scroll_request = self.inbox_scroll_request.wrapping_add(1);
+    }
+    /// Opening the badge should reveal the unread posts, even if the last
+    /// visit ended in Sent or inside a thread. Leave work in progress alone.
+    pub(crate) fn open_unread(&mut self) {
+        if !self.unread.is_empty()
+            && self.busy != Some(Op::Post)
+            && self.reply.is_empty()
+            && !self.preparing
+            && self.pending.is_none()
+        {
+            self.page(Page::Inbox);
+            self.select_filter(Filter::All);
         }
     }
     fn unseen(&self, item: &Entry) -> bool {
         item.did != self.me() && !self.prefs.seen.contains(&item.id)
     }
     fn reindex(&mut self) {
+        self.matched_songs.retain(|id, t| {
+            self.entries
+                .get(id)
+                .and_then(|e| e.post.music.as_ref())
+                .and_then(|m| m.songs.first())
+                .is_some_and(|song| playback::same(t, song))
+        });
+        self.covers.retain(|id, _| self.entries.contains_key(id));
         self.comments.clear();
+        self.hearts.clear();
         self.threads.clear();
         self.unread.clear();
         let mut last = BTreeMap::new();
@@ -402,7 +477,19 @@ impl Friends {
             {
                 continue;
             }
-            if e.post.thread.is_some() {
+            if let Some(active) = e.post.heart {
+                if !active {
+                    continue;
+                }
+                self.hearts
+                    .entry(root.clone())
+                    .or_default()
+                    .push(e.id.clone());
+                // Don't move the share out from under the pointer on a local toggle.
+                if e.did == self.me() {
+                    continue;
+                }
+            } else if e.post.thread.is_some() {
                 self.comments
                     .entry(root.clone())
                     .or_default()
@@ -424,7 +511,10 @@ impl Friends {
     }
     fn mark(&mut self, id: &str) {
         self.prefs.seen.insert(id.to_string());
-        if let Some(ids) = self.comments.get(id) {
+        for ids in [self.comments.get(id), self.hearts.get(id)]
+            .into_iter()
+            .flatten()
+        {
             self.prefs.seen.extend(ids.iter().cloned());
         }
         self.unread.remove(id);
@@ -439,6 +529,10 @@ impl Friends {
     }
     fn page(&mut self, page: Page) {
         if self.page != page {
+            self.following_songs = match &page {
+                Page::Thread(id) => self.songs_after(id),
+                _ => Vec::new(),
+            };
             self.preparing = false;
             self.stop_matching();
             self.tracks.clear();
@@ -481,6 +575,7 @@ impl Friends {
                     note: self.note.trim().into(),
                     thread: None,
                     parent: None,
+                    heart: None,
                 })
             }
             Page::Thread(id) if !self.reply.trim().is_empty() && self.entries.contains_key(id) => {
@@ -490,6 +585,7 @@ impl Friends {
                     note: self.reply.trim().into(),
                     thread: Some(id.clone()),
                     parent: self.parent.clone(),
+                    heart: None,
                 })
             }
             _ => Err("Enter a comment first."),
@@ -518,6 +614,15 @@ impl Friends {
             Op::Sync => {
                 req["revisions"] = json!(self.revisions);
                 "sync"
+            }
+            Op::Heart => {
+                let Some(entry) = &self.pending_heart else {
+                    return Task::none();
+                };
+                req["key"] = json!(entry.id.split_once('/').map(|(_, k)| k));
+                req["payload"] =
+                    json!(serde_json::to_string(&entry.post).expect("serializable heart"));
+                "post"
             }
             Op::Post => {
                 if !self.connected() {
@@ -561,6 +666,9 @@ impl Friends {
         })
     }
     fn forget_space(&mut self) {
+        self.end_playback();
+        self.avatars.clear();
+        self.follows = Default::default();
         self.prefs.owner = None;
         self.prefs.seen.clear();
         self.entries.clear();
@@ -568,6 +676,7 @@ impl Friends {
         self.sync_problems.clear();
         self.revisions.clear();
         self.pending = None;
+        self.pending_heart = None;
         self.page(Page::Inbox);
         self.reindex();
         self.status.clear();
@@ -645,6 +754,7 @@ impl Friends {
         }
         self.busy = None;
         self.cancel = None;
+        let heart = self.pending_heart.take();
         let result = if op == Op::Add {
             self.confirm_add(result)
         } else {
@@ -660,7 +770,7 @@ impl Friends {
                 };
                 self.next = Some(Instant::now() + Duration::from_secs(delay));
                 if code == "login"
-                    || (matches!(op, Op::Sync | Op::Post)
+                    || (matches!(op, Op::Sync | Op::Post | Op::Heart)
                         && matches!(code.as_str(), "access" | "privacy"))
                 {
                     self.forget_space();
@@ -716,6 +826,8 @@ impl Friends {
             self.save();
         }
         if let Some(members) = res.members {
+            self.avatars
+                .retain(|did, _| members.iter().any(|m| m.did == *did));
             // A write can succeed even if the reply was lost. A later
             // roster can settle the question without another write.
             if op == Op::Sync && self.add_result.as_ref().is_some_and(Result::is_err) {
@@ -728,6 +840,14 @@ impl Friends {
             self.members = members;
         }
         match op {
+            Op::Heart => {
+                if let Some(entry) = heart {
+                    self.revisions.remove(&entry.did);
+                    self.entries.insert(entry.id.clone(), entry);
+                    self.reindex();
+                    self.next = Some(Instant::now() + Duration::from_secs(5));
+                }
+            }
             Op::Post => {
                 if let Some(entry) = self.pending.take() {
                     let root = entry
@@ -782,7 +902,19 @@ impl Friends {
 impl App {
     pub(crate) fn update_friends(&mut self, action: Action) -> Task<Message> {
         let f = &mut self.friends;
-        if f.busy == Some(Op::Post) && !matches!(action, Action::Done(..)) {
+        if f.busy == Some(Op::Post)
+            && !matches!(
+                action,
+                Action::Done(..)
+                    | Action::Matched(..)
+                    | Action::NextSong(..)
+                    | Action::Avatar(..)
+                    | Action::Profile(..)
+                    | Action::FollowPage(..)
+                    | Action::Covered(..)
+                    | Action::SongDetails(..)
+            )
+        {
             return Task::none();
         }
         match action {
@@ -811,15 +943,18 @@ impl App {
                 f.pending = None;
                 f.page(Page::Inbox);
             }
-            Action::Filter(filter) => {
-                f.filter = filter;
-                f.limit = 30;
-            }
+            Action::Filter(filter) => f.select_filter(filter),
             Action::More => f.limit += 30,
             Action::Handle(h) => {
                 if !matches!(f.busy, Some(Op::Login | Op::Add | Op::Join)) {
                     f.add_result = None;
                     f.handle = h.chars().take(254).collect();
+                    return self.invite_follows();
+                }
+            }
+            Action::FollowPage(did, page) => {
+                if did == f.me() && f.follows.received(&did, page) {
+                    return self.invite_follows();
                 }
             }
             Action::Confirm(who) => f.remove = who,
@@ -827,6 +962,7 @@ impl App {
                 f.pending = None;
                 f.note = s;
             }
+            Action::Heart(id) => return f.toggle_heart(id),
             Action::Reply(s) => {
                 f.pending = None;
                 f.reply = s;
@@ -844,13 +980,7 @@ impl App {
                 f.unread.clear();
                 f.save();
             }
-            Action::Search(query) => {
-                self.search = query;
-                return Task::batch([
-                    self.navigate(Screen::Search),
-                    Task::done(Message::SearchSubmitted),
-                ]);
-            }
+            Action::Search(query) => return self.update(Message::SearchMusic(query)),
             Action::Open(kind, id) => {
                 return Task::done(match kind {
                     Kind::Album => Message::OpenAlbum(id),
@@ -861,9 +991,31 @@ impl App {
                 })
             }
             Action::Listen(play) => return self.listen_shared(play),
+            Action::NextSong(key, thread, track) => {
+                return self.next_friend_song(key, thread, track)
+            }
+            Action::Avatar(did) => return self.request_friend_avatar(did),
+            Action::Profile(did, result) => f.received_avatar(&did, result),
             Action::Cover(thread) => return self.find_cover(thread),
+            Action::SongDetails(thread, track) => {
+                if f.shared_song(&thread)
+                    .is_some_and(|s| playback::same(&track, s))
+                {
+                    if !f.matched_songs.contains_key(&thread) {
+                        f.remember_song(thread, &track);
+                    } else if let Some(art) = &track.artwork {
+                        f.covers
+                            .entry(thread)
+                            .or_default()
+                            .get_or_insert_with(|| art.clone());
+                    }
+                }
+            }
             Action::Covered(thread, cover) => {
-                f.covers.insert(thread, cover);
+                // A late catalog miss must not erase artwork found by Play.
+                if let (Some(slot), Some(art)) = (f.covers.get_mut(&thread), cover) {
+                    *slot = Some(art);
+                }
             }
             Action::Matched(epoch, play, tracks) => {
                 if epoch != f.match_id {
@@ -871,14 +1023,12 @@ impl App {
                 }
                 f.matching = false;
                 f.cancel_match = None;
+                f.matched_cover(&tracks);
                 f.tracks = tracks;
                 if f.tracks.is_empty() {
                     f.error = "No matching tracks. Try Search or connect Apple Music.".into();
                 } else if play && self.screen == Screen::Friends {
-                    return Task::done(Message::PlayTracks {
-                        tracks: f.tracks.clone(),
-                        start: 0,
-                    });
+                    return self.play_shared();
                 }
             }
             Action::Save => {

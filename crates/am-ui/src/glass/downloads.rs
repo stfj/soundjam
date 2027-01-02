@@ -141,12 +141,21 @@ impl GlassApp {
             for id in failed {
                 let track = app.download_metadata(id);
                 let title = track.map_or(tr("Untitled song"), |track| track.title.as_str());
-                let artist = track.map_or("", |track| track.artist.as_str());
                 ui.horizontal(|ui| {
                     ui.vertical((ui.available_width() - 210.0).max(80.0), |ui| {
                         let width = ui.available_width();
                         ui.strong(&widgets::fitted(title, width, 15.0));
-                        ui.secondary(&widgets::fitted(artist, width, 14.0));
+                        if let Some(track) = track {
+                            let area = ui.allocate(vec2(width, 19.));
+                            self.song_credits(
+                                ui,
+                                ui.make_id(("failed-song", id)),
+                                area,
+                                track,
+                                14.,
+                                ui.surface.secondary_color(),
+                            );
+                        }
                     });
                     if let Some(track) = track {
                         if ui.button(tr("Try Again")).clicked() {

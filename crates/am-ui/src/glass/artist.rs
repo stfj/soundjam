@@ -521,19 +521,28 @@ impl GlassApp {
             crate::glyphs::EXPLICIT.draw(ui, at, 11.0, colors.soft());
         }
         let year = page.top_years.get(index).map_or("", String::as_str);
-        let subtitle = if year.is_empty() {
-            track.album.clone()
-        } else {
-            format!("{} · {year}", track.album)
-        };
-        widgets::text(
+        let stamp =
+            (!year.is_empty()).then(|| ui.layout_text(&format!(" · {year}"), &TextStyle::new(13.)));
+        let y = min.y + 33.;
+        let width = room - stamp.as_ref().map_or(0., |stamp| stamp.size.x);
+        if widgets::credits(
             ui,
-            vec2(left, min.y + 33.0),
-            &widgets::fitted(&subtitle, room, 13.0),
-            13.0,
-            Weight::Regular,
+            row.id,
+            rect(left, y, width, 18.),
+            "",
+            &track.album,
+            13.,
             colors.soft(),
-        );
+        )
+        .is_some()
+        {
+            self.open_credit(track, widgets::Credit::Album);
+        }
+        if let Some(stamp) = stamp {
+            let album = ui.layout_text(&track.album, &TextStyle::new(13.).truncate(width.max(1.)));
+            ui.painter()
+                .text(vec2(left + album.size.x, y), &stamp, colors.soft());
+        }
         ui.opacity = opacity;
 
         if super::song_click::play(ui, app, &row, track, false) {

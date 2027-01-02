@@ -277,22 +277,21 @@ impl GlassApp {
         }
     }
 
-    fn mini_titles(&self, ui: &mut Ui, app: &App, lines: [Rect; 2], centred: bool) {
-        let (title, artist) = match &app.now {
-            Some(track) => (track.title.as_str(), track.artist.as_str()),
-            None => ("Soundjam", tr("Choose a song to start")),
-        };
+    fn mini_titles(&mut self, ui: &mut Ui, app: &App, lines: [Rect; 2], centred: bool) {
+        let title = app.now.as_ref().map_or("Soundjam", |t| t.title.as_str());
         let bright = crate::song_tone::text(ui.surface.text_color());
-        let soft = ui.surface.secondary_color();
         let strong = TextStyle::new(14.0).weight(Weight::Semibold);
-        let plain = TextStyle::new(12.5);
-        for (key, area, text, style, color) in [
-            ("mini-title", lines[0], title, strong, bright),
-            ("mini-artist", lines[1], artist, plain, soft),
-        ] {
-            let segments = [marquee::Segment::plain(text)];
-            marquee::line(ui, key, area, &segments, &style, color, centred);
-        }
+        let segments = [marquee::Segment::plain(title)];
+        marquee::line(
+            ui,
+            "mini-title",
+            lines[0],
+            &segments,
+            &strong,
+            bright,
+            centred,
+        );
+        self.credits_line(ui, app, "mini-artist", lines[1], 12.5, centred);
     }
 
     fn mini_heart(&mut self, ui: &mut Ui, app: &App) {

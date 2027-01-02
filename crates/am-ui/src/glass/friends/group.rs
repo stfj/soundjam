@@ -76,6 +76,9 @@ impl GlassApp {
         if owner {
             social::section(ui, "Add a friend");
             self.group_handle(ui, f, Op::Add);
+            if !f.handle.trim().is_empty() && f.add_result.is_none() && f.busy != Some(Op::Add) {
+                self.invite_suggestions(ui, f);
+            }
             ui.space(10.);
             if let Some(result) = &f.add_result {
                 match result {
@@ -97,6 +100,48 @@ impl GlassApp {
             });
         }
         social::rule(ui, false);
+    }
+
+    fn invite_suggestions(&self, ui: &mut Ui, f: &Friends) {
+        let p = social::palette(ui);
+        let matches = f.suggestions();
+        if !matches.is_empty() {
+            ui.space(12.);
+            muted(ui, "Following on Bluesky");
+        }
+        for person in matches {
+            let handle = format!("@{}", person.handle);
+            let id = ui.make_id(("invite-suggestion", &person.did));
+            let row = ui.allocate(vec2(ui.available_width(), 34.));
+            let hit = social::hit(ui, id, row, &format!("Use {handle}"), 7.);
+            if hit.hovered || hit.focused {
+                ui.painter().fill(row, 7., p.wash);
+            }
+            let at = row.min + vec2(8., 8.);
+            let style = TextStyle::new(14.)
+                .weight(Weight::Medium)
+                .truncate((row.width() - 16.).max(1.));
+            let wide = social::put(ui, at, &handle, style, p.ink).x;
+            if let Some(name) = &person.name {
+                let room = row.width() - wide - 26.;
+                if room > 40. {
+                    social::put(
+                        ui,
+                        at + vec2(wide + 10., 0.),
+                        name,
+                        TextStyle::new(14.).truncate(room),
+                        p.soft,
+                    );
+                }
+            }
+            if hit.clicked {
+                self.friends_action(A::Handle(handle));
+            }
+        }
+        if let Some(status) = f.follow_status() {
+            ui.space(6.);
+            muted(ui, status);
+        }
     }
 
     fn group_member(&self, ui: &mut Ui, f: &Friends, member: &Author, removable: bool) {
@@ -122,7 +167,7 @@ impl GlassApp {
         let row = ui.allocate(vec2(width, height));
         let middle = row.center().y;
         let face = rect(row.min.x, middle - 17., 34., 34.);
-        social::avatar(ui, face, short(&name));
+        self.friend_avatar(ui, face, f, &member.did);
         let label = rect(row.min.x + 48., row.min.y, room, height);
         ui.in_rect("name", label, |ui| {
             ui.space((height - text_height) * 0.5);
@@ -190,7 +235,7 @@ impl GlassApp {
             social::columns(ui, "account", &widths, 12., |ui, column| {
                 if column == 0 {
                     let face = ui.allocate(Vec2::splat(38.));
-                    social::avatar(ui, face, short(&name));
+                    self.friend_avatar(ui, face, f, &me.did);
                 } else {
                     ui.styled_text(&name, TextStyle::new(15.).weight(Weight::Semibold), p.ink);
                     if me.handle.is_some() {

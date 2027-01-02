@@ -181,6 +181,7 @@ pub struct TrackRow<'a> {
     pub show_added: bool,
     pub title: &'a str,
     pub artist: &'a str,
+    pub album: &'a str,
     pub duration: &'a str,
     pub info: &'a am_core::TrackInfo,
     /// The catalog badge, or the measured one of a local file.
@@ -217,14 +218,91 @@ fn date_added(date: &str) -> String {
     format!("{} · {date}", tr("Date Added"))
 }
 
-/// Returns the row and whether the artist name was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credit {
+    Artist,
+    Album,
+}
+
+/// The enclosing song row owns playback. Only the actual words underneath
+/// it are links. Reserve space for both names before truncating either one.
+pub fn credits(
+    ui: &mut Ui,
+    id: Id,
+    area: Rect,
+    artist: &str,
+    album: &str,
+    size: f32,
+    soft: Color,
+) -> Option<Credit> {
+    let artist = artist.trim();
+    let album = album.trim();
+    let room = area.width();
+    if room < 1. {
+        return None;
+    }
+    let style = TextStyle::new(size);
+    let mut x = area.min.x;
+    let mut width = room;
+    let mut clicked = None;
+    let both = !artist.is_empty() && !album.is_empty() && room >= 5. * size;
+    let separator = both.then(|| ui.layout_text("  ·  ", &style));
+    if let Some(dot) = &separator {
+        let rest = (room - dot.size.x).max(1.);
+        let album_width = ui.layout_text(album, &style.truncate(rest * 0.45)).size.x;
+        width = (rest - album_width).max(rest * 0.55);
+    }
+    for (what, label, key) in [
+        (Credit::Artist, artist, "artist"),
+        (Credit::Album, album, "album"),
+    ] {
+        if label.is_empty() {
+            continue;
+        }
+        if what == Credit::Album && !artist.is_empty() {
+            let Some(dot) = &separator else { break };
+            ui.painter().text(vec2(x, area.min.y), dot, soft);
+            x += dot.size.x;
+            width = area.max.x - x;
+        }
+        let layout = ui.layout_text(label, &style.truncate(width.max(1.)));
+        let bounds = rect(x, area.min.y, layout.size.x.min(width), area.height());
+        let link = ui.interact(id.with(key), bounds, Sense::Click);
+        ui.focusable(link.id);
+        if let Some(node) = ui.access(link.id, Role::Button, bounds) {
+            node.label(label);
+        }
+        let mut color = soft;
+        if link.hovered {
+            ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+            color = ui.surface.text_color();
+            ui.painter().fill(
+                rect(x, area.min.y + layout.baseline + 2., bounds.width(), 1.),
+                0.,
+                color,
+            );
+            if layout.size.x >= width - size {
+                tooltip(ui.ctx, link.id, bounds, label);
+            }
+        }
+        ui.focus_ring(link.id, bounds, Corner::Radius(3.));
+        ui.painter().text(bounds.min, &layout, color);
+        if link.clicked {
+            clicked = Some(what);
+        }
+        x += layout.size.x;
+    }
+    clicked
+}
+
+/// Returns the row and the credit clicked, if any.
 pub fn track_row(
     ui: &mut Ui,
     row: &TrackRow<'_>,
     image: Option<ImageId>,
     active: bool,
     dark: bool,
-) -> (Response, bool) {
+) -> (Response, Option<Credit>) {
     let width = ui.available_width();
     let response = ui.allocate_response(vec2(width, TRACK_ROW), Sense::Click);
     let visible = response.rect.intersects(&ui.clip);
@@ -243,7 +321,7 @@ pub fn track_row(
         .map(date_added);
     accessible(ui, &response, row.title, value, Corner::Radius(8.0));
     if !visible {
-        return (response, false);
+        return (response, None);
     }
     // Grey, and with nothing that invites a click.
     let unavailable = row.info.unavailable;
@@ -346,7 +424,6 @@ pub fn track_row(
         ui.painter().icon(at, 11.0, Icon::Download, secondary);
     }
 
-    let mut artist_clicked = false;
     // Narrow lists have no genre column. Keep the date outside the
     // artist link and give the song title the full width above both.
     let mut artist_width = text_width;
@@ -365,29 +442,15 @@ pub fn track_row(
             }
         }
     }
-    let artist = fitted(row.artist, artist_width, 13.0);
-    let layout = ui.layout_text(&artist, &TextStyle::new(13.0));
-    if !artist.is_empty() {
-        // Registered after the row, so it takes the click over it.
-        let area = rect(left, top + 25.0, layout.size.x, 20.0);
-        let link = ui.interact(response.id.with("artist"), area, Sense::Click);
-        ui.ctx.access_label(link.id, row.artist);
-        artist_clicked = link.clicked;
-        let color = if link.hovered {
-            colors::label(dark)
-        } else {
-            secondary
-        };
-        ui.painter().text(vec2(left, top + 26.0), &layout, color);
-        if link.hovered {
-            ui.painter().fill(
-                rect(left, top + 43.0, layout.size.x, 1.0),
-                Corner::Radius(0.0),
-                color,
-            );
-        }
-    }
-
+    let credit = credits(
+        ui,
+        response.id,
+        rect(left, top + 26., artist_width, 19.),
+        row.artist,
+        row.album,
+        13.,
+        secondary,
+    );
     if row.show_play && !active && !unavailable {
         ui.painter().icon(
             vec2(response.rect.max.x - 22.0, response.rect.center().y),
@@ -397,7 +460,7 @@ pub fn track_row(
         );
     }
     ui.opacity = opacity;
-    (response, artist_clicked)
+    (response, credit)
 }
 
 /// Where the bars of the song being played stand, kept for the whole window.
@@ -727,6 +790,7 @@ mod tests {
                 show_added,
                 title: "Aria",
                 artist: "June",
+                album: "Lake",
                 duration: "3:21",
                 info: &info,
                 audio: None,

@@ -308,11 +308,16 @@ impl GlassApp {
         let left = cover.max.x + 14.0;
         let room = (area.max.x - left - END - 24.0).max(40.0);
         let title = widgets::fitted(&track.title, room, 14.5);
-        let artist = widgets::fitted(&track.artist, room, 12.5);
         let at = vec2(left, middle - 18.0);
         widgets::text(ui, at, &title, 14.5, Weight::Medium, ink);
-        let at = vec2(left, middle + 2.0);
-        widgets::text(ui, at, &artist, 12.5, Weight::Regular, soft);
+        self.song_credits(
+            ui,
+            id,
+            rect(left, middle + 2., room, 18.),
+            track,
+            12.5,
+            soft,
+        );
         end(
             ui,
             rect(area.max.x - END - 18.0, area.min.y, END, area.height()),

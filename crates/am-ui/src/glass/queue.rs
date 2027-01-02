@@ -467,7 +467,7 @@ impl GlassApp {
                     let around = area.expand2(vec2(8.0, 0.0));
                     ui.painter().fill(around, Corner::Radius(10.0), wash);
                 }
-                self.queue_row(ui, app, area, track);
+                self.queue_row(ui, app, area, track, id);
                 ui.opacity = opacity;
                 ui.focus_ring(id, area, Corner::Radius(10.0));
             }
@@ -499,7 +499,7 @@ impl GlassApp {
     }
 
     /// Cover, names and the grip that says the row can be moved.
-    fn queue_row(&self, ui: &mut Ui, app: &App, area: Rect, track: &am_core::Track) {
+    fn queue_row(&self, ui: &mut Ui, app: &App, area: Rect, track: &am_core::Track, id: Id) {
         let middle = area.center().y;
         let art = rect(area.min.x, middle - ART * 0.5, ART, ART);
         let image = self.listed_artwork(track.artwork.as_ref());
@@ -528,9 +528,14 @@ impl GlassApp {
             let at = at + vec2(title.size.x + 6.0, 4.5);
             crate::glyphs::EXPLICIT.draw(ui, at, 11.0, soft);
         }
-        let artist = widgets::fitted(&track.artist, end - left, 13.0);
-        let at = vec2(left, middle + 2.0);
-        widgets::text(ui, at, &artist, 13.0, Weight::Regular, soft);
+        self.song_credits(
+            ui,
+            id,
+            rect(left, middle + 2., end - left, 18.),
+            track,
+            13.,
+            soft,
+        );
     }
 
     /// Draws the row in the hand and moves it when it is let go.
@@ -576,7 +581,7 @@ impl GlassApp {
         let mut lifted = Ui::new(&mut *ui.ctx, layer, id.with("copy"), at);
         lifted.surface = surface;
         lifted.painter().glass(&glass);
-        self.queue_row(&mut lifted, app, at, track);
+        self.queue_row(&mut lifted, app, at, track, id.with("copy"));
         let target = land.unwrap_or(drag.from);
         let line = line_y(&self.drag_rows, drag.from, target).or_else(|| {
             let (first, top) = self.drag_rows.first()?;

@@ -159,6 +159,35 @@ impl GlassApp {
         }
     }
 
+    pub(super) fn open_credit(&self, track: &am_core::Track, credit: crate::widgets::Credit) {
+        match credit {
+            crate::widgets::Credit::Artist => self.open_track_artist(track),
+            crate::widgets::Credit::Album => {
+                if let Some(message) = open_album(track, None) {
+                    self.send(message);
+                }
+            }
+        }
+    }
+
+    pub(super) fn song_credits(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        area: Rect,
+        track: &am_core::Track,
+        size: f32,
+        color: Color,
+    ) -> bool {
+        if let Some(credit) =
+            crate::widgets::credits(ui, id, area, &track.artist, &track.album, size, color)
+        {
+            self.open_credit(track, credit);
+            return true;
+        }
+        false
+    }
+
     /// Asks for the artists and the album of a song, unless they are known or
     /// on their way. After a failure they are asked for again, but not at once.
     pub(super) fn request_links(&mut self, app: &App, track: &am_core::Track) {
@@ -808,7 +837,7 @@ pub(super) fn back_item(ui: &mut Ui, face_id: Id) {
 /// What "Show Album" does for a song; `None` for a file without an album. The
 /// links of the song may still be on their way, or have failed to arrive: the
 /// album is then looked up when it is chosen, rather than missing from the menu.
-fn open_album(
+pub(super) fn open_album(
     track: &am_core::Track,
     links: Option<&am_applemusic::client::SongLinks>,
 ) -> Option<Message> {

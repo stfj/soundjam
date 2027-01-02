@@ -1,7 +1,6 @@
-//! The covers of what friends shared. A shared record carries no picture, so
-//! each one is looked up by the Apple Music reference it came with: among the
-//! songs of the library first, then in the catalog. Titles and artists are
-//! never sent for this, and a share without a reference keeps a plain tile.
+//! Shared posts carry no trusted picture. Only Apple Music references can
+//! trigger a catalog lookup here. For songs from other clients, use local
+//! metadata or the result of a match the listener requested.
 use super::*;
 use am_core::Artwork;
 
@@ -39,39 +38,91 @@ impl Friends {
     pub fn wants_cover(&self, thread: &str) -> bool {
         !self.covers.contains_key(thread)
     }
+
+    /// Keep the actual match even after leaving the thread. A share from a
+    /// different client may lack both the album name and catalog identifiers.
+    pub(super) fn remember_song(&mut self, thread: String, track: &Track) {
+        if let Some(art) = &track.artwork {
+            self.covers.insert(thread.clone(), Some(art.clone()));
+        }
+        self.matched_songs.insert(thread, track.clone());
+    }
+
+    /// The match may finish before the thread is drawn or after a previous
+    /// lookup found nothing. Keep an album or playlist's own cover if present.
+    pub(super) fn matched_cover(&mut self, tracks: &[Track]) {
+        let Page::Thread(id) = &self.page else { return };
+        if let Some(track) = tracks.first().filter(|_| self.shared_song(id).is_some()) {
+            self.remember_song(id.clone(), track);
+            return;
+        }
+        if let Some(art) = tracks.iter().find_map(|t| t.artwork.as_ref()) {
+            self.covers
+                .entry(id.clone())
+                .or_default()
+                .get_or_insert_with(|| art.clone());
+        }
+    }
 }
 
 impl App {
-    /// Looks the cover of `thread` up, once. Until the answer comes, and when
-    /// there is none, the share keeps its plain tile. Covers are not kept from
-    /// one launch to the next.
+    /// Ask once per thread. An explicit match can fill a missing cover later.
     pub(super) fn find_cover(&mut self, thread: String) -> Task<Message> {
         let f = &mut self.friends;
         if !f.wants_cover(&thread) {
             return Task::none();
         }
-        f.covers.insert(thread.clone(), None);
-        let shared = f.entries.get(&thread).and_then(|e| e.post.music.as_ref());
-        let Some(lookup) = shared.and_then(Music::lookup) else {
+        let Some(shared) = f.entries.get(&thread).and_then(|e| e.post.music.as_ref()) else {
             return Task::none();
         };
-        let tracks = &self.library.tracks;
-        let local = match &lookup {
-            Lookup::Song(id) => tracks.iter().find(|t| t.id.as_str() == id),
-            Lookup::Album(id) => tracks.iter().find(|t| {
+        let lookup = shared.lookup();
+        let tracks = self
+            .library
+            .tracks
+            .iter()
+            .chain(&self.favourites)
+            .chain(&self.played)
+            .chain(&self.now)
+            .chain(&self.queue);
+        let single = shared.kind == Kind::Song;
+        let mut tracks = tracks.filter(|t| single || t.artwork.is_some());
+        let local = match (&lookup, shared.kind, shared.songs.as_slice()) {
+            (Some(Lookup::Song(id)), ..) => tracks.find(|t| t.id.as_str() == id),
+            (Some(Lookup::Album(id)), ..) => tracks.find(|t| {
                 t.album_id
                     .as_ref()
                     .is_some_and(|album| album.as_str() == id)
             }),
-            Lookup::Playlist(_) => None,
+            (None, Kind::Song, [song]) => tracks.find(|t| playback::same(t, song)),
+            _ => None,
         };
-        if let Some(cover) = local.and_then(|t| t.artwork.clone()) {
-            f.covers.insert(thread, Some(cover));
-            return Task::none();
+        f.covers
+            .insert(thread.clone(), local.and_then(|t| t.artwork.clone()));
+        if let Some(track) = local.filter(|_| single) {
+            f.remember_song(thread.clone(), track);
         }
+        let Some(lookup) = lookup.filter(|_| f.cover(&thread).is_none()) else {
+            return Task::none();
+        };
         let Some(apple) = self.services.apple.read().clone() else {
             return Task::none();
         };
+        if let (true, Lookup::Song(id)) = (single, &lookup) {
+            let id = id.clone();
+            return Task::perform(
+                async move {
+                    tokio::time::timeout(Duration::from_secs(12), apple.song(&id))
+                        .await
+                        .ok()?
+                        .ok()
+                        .map(|s| s.to_track())
+                },
+                move |track| match track {
+                    Some(t) => msg(Action::SongDetails(thread, Box::new(t))),
+                    None => msg(Action::Covered(thread, None)),
+                },
+            );
+        }
         Task::perform(
             async move {
                 let cover = async {
@@ -109,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_is_looked_up_by_reference_and_never_by_name() {
+    fn remote_cover_requests_only_use_catalog_references() {
         let album = Music {
             kind: Kind::Album,
             title: "Chromatic Studies".into(),

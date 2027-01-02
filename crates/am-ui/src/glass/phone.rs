@@ -396,13 +396,17 @@ impl GlassApp {
                 let id = ui.make_id(("library-row", social, index));
                 let response = ui.interact(id, row, Sense::Click);
                 ui.focusable(id);
-                let title = match screen {
-                    Screen::Friends => app.friends.inbox_label(),
-                    Screen::Following => app.following.label(),
-                    _ => tr(name).to_string(),
+                let (title, unread) = match screen {
+                    Screen::Friends => ("Friends".to_string(), app.friends.unread.len()),
+                    Screen::Following => (app.following.label(), 0),
+                    _ => (tr(name).to_string(), 0),
                 };
                 if let Some(node) = ui.access(id, rust_glass::accessibility::Role::Button, row) {
-                    node.label(title.as_str());
+                    if unread > 0 {
+                        node.label(format!("{title}, {unread} new"));
+                    } else {
+                        node.label(title.as_str());
+                    }
                 }
                 if response.hovered {
                     let wash = row.expand2(vec2(8.0, 0.0));
@@ -412,7 +416,8 @@ impl GlassApp {
                 let middle = row.center().y;
                 ui.painter()
                     .icon(vec2(row.min.x + 14.0, middle), 22.0, *icon, tint);
-                let style = TextStyle::new(18.0).truncate(width - 72.0);
+                let badge = super::social::unread_badge(ui, vec2(row.max.x - 26.0, middle), unread);
+                let style = TextStyle::new(18.0).truncate(width - 72.0 - badge);
                 let label = ui.layout_text(&title, &style);
                 let at = vec2(row.min.x + 42.0, middle - label.size.y * 0.5);
                 ui.painter().text(at, &label, ink);

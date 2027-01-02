@@ -280,9 +280,15 @@ impl GlassApp {
                         );
                         let room = (area.width() - 88.).max(20.);
                         let title = widgets::fitted(&t.title, room, 14.);
-                        let artist = widgets::fitted(&t.artist, room, 13.);
                         widgets::text(ui, at + vec2(74., 5.), &title, 14., Weight::Medium, ink);
-                        widgets::text(ui, at + vec2(74., 24.), &artist, 13., Weight::Regular, soft);
+                        self.song_credits(
+                            ui,
+                            hit.id,
+                            rect(at.x + 74., at.y + 24., room, 18.),
+                            t,
+                            13.,
+                            soft,
+                        );
                     }
                 });
         } else {

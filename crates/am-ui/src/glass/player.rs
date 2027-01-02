@@ -359,6 +359,7 @@ impl GlassApp {
             .and_then(motion_key)
             .and_then(|key| self.motion_cover(ui.ctx, &key, area.width()));
         self.turning_cover(ui, app, area, turn, moving.or(still));
+        self.player_friend(ui, app, area);
         self.cover_arrow(ui, app, area);
     }
 
@@ -453,27 +454,35 @@ impl GlassApp {
                     id,
                     name: name.clone(),
                 },
-                None => Message::OpenArtist(name.clone()),
+                None if app.artist_rewritten(track) => Message::OpenArtist(name.clone()),
+                None => Message::OpenTrackArtist {
+                    id: track.id.0.clone(),
+                    name: name.clone(),
+                },
             }));
             segments.push(marquee::Segment::link(name));
         }
         if !track.album.is_empty() {
             segments.push(marquee::Segment::plain(" \u{2014} "));
             targets.push(None);
-            let album = links.and_then(|links| links.album.clone()).or_else(|| {
-                am_catalog::is_local(&track.id.0).then(|| format!("local:{}", track.album))
-            });
-            segments.push(match album {
-                Some(_) => marquee::Segment::link(track.album.clone()),
-                None => marquee::Segment::plain(track.album.clone()),
-            });
-            targets.push(album.map(Message::OpenAlbum));
+            segments.push(marquee::Segment::link(track.album.clone()));
+            targets.push(super::collections::open_album(track, links));
         }
         if let Some(index) = marquee::line(ui, key, area, &segments, &style, color, centred) {
             if let Some(message) = targets.swap_remove(index) {
-                self.send(message);
+                self.follow_credit(ui, message);
             }
         }
+    }
+
+    /// Reveal the page immediately, even from a player covering the window.
+    pub(super) fn follow_credit(&mut self, ui: &mut Ui, message: Message) {
+        self.big_player.open = false;
+        self.close_mini(ui.ctx);
+        if let Some(saved) = self.mini_player.exit(ui.ctx, self.window) {
+            self.send(Message::SetMiniPlayer(saved));
+        }
+        self.send(message);
     }
 
     pub(super) fn favourite_button(&mut self, ui: &mut Ui, app: &App, area: Rect) {

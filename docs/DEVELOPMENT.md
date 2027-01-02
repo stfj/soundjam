@@ -138,6 +138,25 @@ SOUNDJAM_TEST_OLD_APP="$PWD/dist/0.2.14/Soundjam.app" \
   cargo test -p am-ui --lib signed_mac_upgrade -- --ignored --nocapture
 ```
 
+## Friends hearts
+
+A heart belongs to a share in a private Space. It has no effect on library
+favorites. Clients can read and write it in the usual `io.github.stfj.soundjam.post`
+collection, using the reacting member’s own repository. The record’s `payload`
+is a JSON string. For example, a decoded heart looks like this.
+
+```json
+{"time":1770000200000,"thread":"did:web:music.example/00000000000000000000000000000001","heart":true,"note":"","music":null,"parent":null}
+```
+
+Use the root post’s full `DID/rkey` for `thread` and Unix milliseconds for
+`time`. The record key is the first 32 lowercase hexadecimal characters of
+SHA-256 over the UTF-8 string `soundjam:heart:<thread>`, replacing `<thread>`
+with the full thread value. To remove a heart, write `false` with a new
+timestamp to that same key. Count only active hearts by current group members.
+Clients without heart support can ignore these records. An ordinary comment
+has no `heart` field, even if the message is a heart emoji.
+
 ## Artist release alerts
 
 Use the bell on a catalog artist’s page or search under **Social → Following**.

@@ -91,6 +91,26 @@ pub(super) fn kicker_style() -> TextStyle {
     TextStyle::new(11.0).weight(Weight::Semibold)
 }
 
+/// A single digit sits in a circle. Longer counts grow toward the label.
+/// Return the space to reserve, including the gap before the badge.
+pub(super) fn unread_badge(ui: &mut Ui, end: Vec2, count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let text = ui.layout_text(
+        &count.to_string(),
+        &TextStyle::new(12.0).weight(Weight::Bold),
+    );
+    let width = (text.size.x + 10.0).max(20.0);
+    let center = end - vec2(width * 0.5, 0.0);
+    let area = Rect::from_center_size(center, vec2(width, 20.0));
+    let fill = ui.ctx.theme.accent;
+    ui.painter().fill(area, Corner::Capsule, fill);
+    ui.painter()
+        .text(center - text.size * 0.5, &text, Color::WHITE);
+    width + 8.0
+}
+
 /// Small capitals: the source over a headline, the name of a section.
 pub(super) fn kicker(ui: &mut Ui, at: Vec2, text: &str, color: Color) -> Vec2 {
     put(ui, at, &text.to_uppercase(), kicker_style(), color)

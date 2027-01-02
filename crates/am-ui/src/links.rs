@@ -159,3 +159,119 @@ impl App {
         self.update_video(VideoMsg::Open(video))
     }
 }
+
+/// The name of a band alone can be ambiguous. Prefer the recording's linked
+/// pages, and use this only for a missing relationship or a text-only share.
+impl App {
+    pub(crate) fn find_credit(&self, artist: String, album: Option<String>) -> Task<Message> {
+        let term = match &album {
+            Some(title) => format!("{title} {artist}").trim().to_string(),
+            None => artist.clone(),
+        };
+        if term.trim().is_empty() {
+            return Task::none();
+        }
+        let local = match &album {
+            None if !self.tracks_of_artist(&artist).is_empty() => {
+                Some(Message::OpenArtist(artist.clone()))
+            }
+            Some(title) => self
+                .library
+                .albums
+                .iter()
+                .find(|a| {
+                    a.title.eq_ignore_ascii_case(title) && a.artist.eq_ignore_ascii_case(&artist)
+                })
+                .map(|a| Message::OpenAlbum(a.id.0.clone())),
+            _ => None,
+        };
+        let fallback = local.unwrap_or_else(|| Message::SearchMusic(term.clone()));
+        let Some(apple) = self.services.apple.read().clone() else {
+            return Task::done(fallback);
+        };
+        Task::perform(
+            async move {
+                let results = tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    apple.search_page(&term),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                matching_credit(
+                    &artist,
+                    album.as_deref(),
+                    results.iter().flat_map(|s| &s.items),
+                )
+            },
+            move |page| page.unwrap_or(fallback),
+        )
+    }
+}
+
+fn matching_credit<'a>(
+    artist: &str,
+    album: Option<&str>,
+    items: impl Iterator<Item = &'a Item>,
+) -> Option<Message> {
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    let mut matches = items.filter(|i| match album {
+        None => i.kind == Kind::Artist && same(&i.title, artist),
+        Some(title) => i.kind == Kind::Album && same(&i.title, title) && same(&i.subtitle, artist),
+    });
+    let item = matches.next()?;
+    if matches.any(|other| other.id != item.id) {
+        return None;
+    }
+    Some(match album {
+        None => Message::OpenArtistPage {
+            id: item.id.clone(),
+            name: item.title.clone(),
+        },
+        Some(_) => Message::OpenAlbum(item.id.clone()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_only_unambiguous_catalog_credits() {
+        let artist = Item {
+            kind: Kind::Artist,
+            id: "1".into(),
+            title: "Studio Aurora".into(),
+            subtitle: String::new(),
+            artwork: None,
+            url: None,
+            explicit: false,
+            track: None,
+        };
+        let album = Item {
+            kind: Kind::Album,
+            id: "2".into(),
+            title: "Chromatic Studies".into(),
+            subtitle: artist.title.clone(),
+            ..artist.clone()
+        };
+        let other = Item {
+            id: "3".into(),
+            ..artist.clone()
+        };
+        let items = [&artist, &album, &artist];
+        assert!(
+            matches!(matching_credit("Studio Aurora",None,items.into_iter()),Some(Message::OpenArtistPage{id,..}) if id=="1")
+        );
+        assert!(
+            matches!(matching_credit("studio aurora",Some("Chromatic Studies"),items.into_iter()),Some(Message::OpenAlbum(id)) if id=="2")
+        );
+        assert!(matching_credit(
+            "Different artist",
+            Some("Chromatic Studies"),
+            items.into_iter()
+        )
+        .is_none());
+        assert!(matching_credit("Studio Aurora", None, [&artist, &other].into_iter()).is_none());
+    }
+}

@@ -734,20 +734,14 @@ impl GlassApp {
             let at = vec2(left + layout.size.x + 8.0, top + layout.size.y * 0.5 - 6.5);
             crate::glyphs::EXPLICIT.draw(ui, at, 13.0, Color::white(0.7));
         }
-        let artist = widgets::fitted(&track.artist, room, 16.0);
-        let layout = ui.layout_text(&artist, &TextStyle::new(16.0));
-        let place = rect(left, top + 27.0, layout.size.x, layout.size.y);
-        let link = ui.interact(ui.make_id("lyrics-artist"), place, Sense::Click);
-        ui.ctx.focusable(link.id);
-        ui.ctx.access_label(link.id, &track.artist);
-        if link.hovered {
-            ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
-        }
-        let color = Color::white(if link.hovered { 0.95 } else { 0.66 });
-        ui.painter().text(place.min, &layout, color);
-        if link.clicked() {
-            self.open_track_artist(&track);
-        }
+        self.song_credits(
+            ui,
+            ui.make_id("lyrics-artist"),
+            rect(left, top + 27., room, 21.),
+            &track,
+            16.,
+            Color::white(0.75),
+        );
 
         let right = left + width;
         let heart = rect(right - BUTTON * 2.0 - 8.0, top + 2.0, BUTTON, BUTTON);

@@ -403,9 +403,20 @@ impl GlassApp {
         let room = area.max.x - left - if plays { 76.0 } else { 20.0 };
         let title = widgets::fitted(&item.title, room, 22.0);
         widgets::text(ui, vec2(left, top), &title, 22.0, Weight::Bold, ink);
-        let line = widgets::fitted(&subtitle(item), room, 14.0);
         let at = vec2(left, top + 32.0);
-        widgets::text(ui, at, &line, 14.0, Weight::Regular, ink.alpha(0.7));
+        if let Some(track) = &item.track {
+            self.song_credits(
+                ui,
+                id,
+                rect(at.x, at.y, room, 20.),
+                track,
+                14.,
+                ink.alpha(0.7),
+            );
+        } else {
+            let line = widgets::fitted(&subtitle(item), room, 14.0);
+            widgets::text(ui, at, &line, 14.0, Weight::Regular, ink.alpha(0.7));
+        }
         if plays {
             let center = vec2(area.max.x - 42.0, top + 26.0);
             let disc = Rect::from_center_size(center, vec2(44.0, 44.0));
@@ -569,16 +580,27 @@ impl GlassApp {
                 let at = at + vec2(layout.size.x + 6.0, 4.0);
                 crate::glyphs::EXPLICIT.draw(ui, at, 11.0, colors::secondary(dark));
             }
-            let subtitle = widgets::fitted(&subtitle(item), room, 13.0);
             let at = response.rect.min + vec2(68.0, 36.0);
-            widgets::text(
-                ui,
-                at,
-                &subtitle,
-                13.0,
-                Weight::Regular,
-                colors::secondary(dark),
-            );
+            if let Some(track) = &item.track {
+                self.song_credits(
+                    ui,
+                    response.id,
+                    rect(at.x, at.y, room, 18.),
+                    track,
+                    13.,
+                    colors::secondary(dark),
+                );
+            } else {
+                let subtitle = widgets::fitted(&subtitle(item), room, 13.0);
+                widgets::text(
+                    ui,
+                    at,
+                    &subtitle,
+                    13.,
+                    Weight::Regular,
+                    colors::secondary(dark),
+                );
+            }
             ui.opacity = opacity;
         }
         self.request_visible_artwork(visible, item.artwork.as_ref());

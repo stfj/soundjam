@@ -744,6 +744,7 @@ impl App {
     /// Whether the queue ends with the current song and nothing continues it.
     fn queue_can_go_on(&self) -> bool {
         self.repeat == crate::Repeat::Off
+            && !self.playing_shared_song()
             && !self.on_radio()
             && self.knows_similar()
             && self.upcoming().is_empty()

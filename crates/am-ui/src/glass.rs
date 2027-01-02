@@ -1108,6 +1108,7 @@ impl GlassApp {
                 show_added,
                 title: &track.title,
                 artist: &track.artist,
+                album: &track.album,
                 duration: &duration,
                 info: &track.info,
                 audio,
@@ -1124,8 +1125,7 @@ impl GlassApp {
             if carried {
                 ui.opacity = opacity * 0.3;
             }
-            let (mut response, artist_clicked) =
-                widgets::track_row(ui, &row, image, active, app.dark);
+            let (mut response, credit) = widgets::track_row(ui, &row, image, active, app.dark);
             if quick && !carried && (response.rect.intersects(&ui.clip) || ui.ctx.accessibility()) {
                 let at = vec2(response.rect.max.x - 22., response.rect.center().y);
                 let area = Rect::from_center_size(at, vec2(42., 42.));
@@ -1144,11 +1144,8 @@ impl GlassApp {
             if carried {
                 ui.opacity = opacity;
             }
-            if artist_clicked {
-                self.send(Message::OpenTrackArtist {
-                    id: track.id.0.clone(),
-                    name: track.artist.clone(),
-                });
+            if let Some(credit) = credit {
+                self.open_credit(track, credit);
             }
             self.request_visible_artwork(
                 response.rect.intersects(&ui.clip),
@@ -1173,7 +1170,8 @@ impl GlassApp {
                 }
             }
             // A click that became a drag plays nothing.
-            if self.track_drag.is_none()
+            if credit.is_none()
+                && self.track_drag.is_none()
                 && song_click::play(ui, app, &response, track, row.show_play && !active)
             {
                 let (tracks, start) = if let Some((order, start)) = smart {
@@ -1362,6 +1360,7 @@ impl GlassApp {
             show_added: false,
             title: &track.title,
             artist: &track.artist,
+            album: &track.album,
             duration: &duration,
             info: &track.info,
             audio,
@@ -2266,7 +2265,17 @@ impl AppTrait for GlassApp {
                     } else if app.screen == Screen::Friends {
                         ui.scope_id(
                             ui.make_id(("friends-page", &app.friends.page, app.friends.filter)),
-                            draw,
+                            |ui| {
+                                let request = app.friends.inbox_scroll_request;
+                                let key = ui.make_id("inbox-scroll-request");
+                                if app.friends.page == crate::friends::Page::Inbox
+                                    && ui.ctx.get::<u64>(key) != request
+                                {
+                                    set_scroll_offset(ui, "apple-music-page", Vec2::ZERO);
+                                    ui.ctx.set(key, request);
+                                }
+                                draw(ui);
+                            },
                         );
                     } else if app.screen == Screen::ManualPlay
                         && app.discovery.page != crate::discovery::Page::Feed
@@ -2778,7 +2787,7 @@ pub(crate) mod preview_tests {
         }
     }
 
-    fn cover_pixels() -> Vec<u8> {
+    pub(super) fn cover_pixels() -> Vec<u8> {
         let mut pixels = Vec::with_capacity(256 * 256 * 4);
         for y in 0..256 {
             for x in 0..256 {

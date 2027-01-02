@@ -42,6 +42,7 @@ fn share(n: usize) -> Row {
         music: Some(m),
         thread: None,
         parent: None,
+        heart: None,
     };
     Row {
         key: key(n),
@@ -60,6 +61,7 @@ fn reply(n: usize, parent: Option<String>) -> Row {
         music: None,
         thread: Some(sent("bea", 1)),
         parent,
+        heart: None,
     };
     Row {
         key: key(n),
@@ -261,6 +263,62 @@ fn unread_is_per_thread_persistent_and_recovers_out_of_order_replies() {
 }
 
 #[test]
+fn unread_activity_is_first_in_all_even_past_the_first_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = group(dir.path());
+    let shared = sent("bea", 1);
+    let mine = sent("alex", 2);
+    let own_posts = (2..43).map(share).collect();
+    let mut comment = reply(5, None);
+    let mut post: Post = serde_json::from_str(&comment.payload).unwrap();
+    post.thread = Some(mine.clone());
+    post.time = 1770000002500;
+    comment.payload = serde_json::to_string(&post).unwrap();
+    f.merge(
+        vec![
+            writer("alex", own_posts),
+            writer("bea", vec![share(1), comment]),
+        ],
+        false,
+    );
+    assert_eq!(f.unread.len(), 2);
+    let first_page = |f: &Friends| f.inbox_threads().take(f.limit).cloned().collect::<Vec<_>>();
+    let all = first_page(&f);
+    assert_eq!(&all[..3], &[mine.clone(), shared.clone(), sent("alex", 42)]);
+    assert_eq!(f.inbox_threads().count(), f.threads.len());
+    f.select_filter(Filter::New);
+    assert_eq!(first_page(&f), all[..2]);
+    f.select_filter(Filter::Sent);
+    assert_eq!(first_page(&f)[0], sent("alex", 42));
+    assert!(!f.inbox_threads().any(|id| *id == shared));
+    f.mark(&mine);
+    f.select_filter(Filter::All);
+    assert_eq!(first_page(&f)[0], shared);
+    f.mark(&shared);
+    assert!(f.unread.is_empty());
+    assert!(f.inbox_threads().eq(&f.threads));
+}
+
+#[tokio::test]
+async fn pressing_friends_with_a_badge_reopens_all_at_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = App::new(services().await);
+    app.friends = sample(dir.path(), "thread");
+    app.screen = Screen::Friends;
+    app.friends.filter = Filter::Sent;
+    let before = app.friends.inbox_scroll_request;
+    drop(app.dispatch(Message::Navigate(Screen::Friends)));
+    assert_eq!(app.friends.page, Page::Inbox);
+    assert_eq!(app.friends.filter, Filter::All);
+    assert_ne!(app.friends.inbox_scroll_request, before);
+    assert_eq!(app.friends.inbox_threads().next(), Some(&sent("cam", 2)));
+    assert_eq!(app.friends.unread.len(), 1);
+    drop(app.dispatch(msg(Action::Read)));
+    assert!(app.friends.unread.is_empty());
+    app.services.engine.shutdown();
+}
+
+#[test]
 fn projection_and_import_exclude_private_sources_and_forged_authors() {
     let mut local = track(1);
     local.id = am_core::Id::new("local:some/private/file");
@@ -316,6 +374,157 @@ fn post_retries_reuse_a_key_and_only_appear_after_confirmation() {
     f.done(Op::Sync, Err("privacy".into()), true);
     assert!(!f.connected());
     assert!(f.entries.is_empty());
+}
+
+#[tokio::test]
+async fn a_song_without_an_apple_id_uses_matching_local_artwork() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = App::new(services().await);
+    app.friends = group(dir.path());
+    app.friends
+        .merge(vec![writer("bea", vec![share(1)])], false);
+    let id = sent("bea", 1);
+    let mut other = track(1);
+    other.artist = "Another artist".into();
+    other.artwork.as_mut().unwrap().url_template = "wrong".into();
+    app.library.tracks = vec![other];
+    let mut played = track(1);
+    played.id = am_core::Id::new("42");
+    played.title = "BLUE HOUR".into();
+    app.played = vec![played.clone()];
+    drop(app.dispatch(msg(Action::Cover(id.clone()))));
+    assert_eq!(app.friends.cover(&id), played.artwork.as_ref());
+    assert!(!app.friends.wants_cover(&id));
+    app.services.engine.shutdown();
+}
+
+#[tokio::test]
+async fn a_playback_match_fills_the_missing_cover_in_the_thread_and_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = App::new(services().await);
+    app.screen = Screen::Friends;
+    app.friends = sample(dir.path(), "thread");
+    let id = sent("bea", 1);
+    let music = app
+        .friends
+        .entries
+        .get_mut(&id)
+        .unwrap()
+        .post
+        .music
+        .as_mut()
+        .unwrap();
+    music.songs[0].album.clear();
+    drop(app.dispatch(msg(Action::Cover(id.clone()))));
+    assert!(app.friends.cover(&id).is_none());
+    // Simulate the result of an explicit Apple Music search after a local miss.
+    drop(app.dispatch(msg(Action::Listen(true))));
+    let mut found = track(1);
+    found.id = am_core::Id::new("42");
+    let matched = Action::Matched(app.friends.match_id, true, vec![found.clone()]);
+    drop(app.dispatch(msg(matched)));
+    assert_eq!(app.now.as_ref(), Some(&found));
+    assert_eq!(app.friends.cover(&id), found.artwork.as_ref());
+    drop(app.dispatch(msg(Action::Covered(id.clone(), None))));
+    drop(app.dispatch(msg(Action::Page(Page::Inbox))));
+    assert_eq!(app.friends.cover(&id), found.artwork.as_ref());
+    assert_eq!(app.friends.matched_songs[&id].album, "Chromatic Studies");
+    assert_eq!(app.friends.matched_songs[&id].id, found.id);
+    app.services.engine.shutdown();
+}
+
+#[tokio::test]
+async fn friends_continue_in_feed_order_with_the_right_sender_per_queue_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = App::new(services().await);
+    app.screen = Screen::Friends;
+    app.repeat = crate::Repeat::One;
+    app.friends = group(dir.path());
+    app.friends.merge(
+        vec![
+            writer("bea", vec![share(7), share(5), share(2)]),
+            writer("cam", vec![share(6), share(4)]),
+            writer("alex", vec![share(3), share(1)]),
+        ],
+        false,
+    );
+    // 7 is selected, 6 unavailable, 5 playable, 4 playable, 2 an album.
+    let mut unavailable = track(6);
+    unavailable.info.unavailable = true;
+    app.library.tracks = vec![track(7), unavailable, track(5), track(4)];
+    let chosen = sent("bea", 7);
+    app.friends.page(Page::Thread(chosen));
+    let start = app.dispatch(msg(Action::Listen(true)));
+    let matched = friend_result(start).await;
+    let ahead = app.dispatch(matched);
+    assert_eq!(app.now.as_ref(), Some(&track(7)));
+    assert_eq!(app.playing_friend(), Some("bea"));
+    assert_eq!(app.repeat, crate::Repeat::Off);
+    drop(app.dispatch(Message::Navigate(Screen::Home)));
+    let skip = app.dispatch(friend_result(ahead).await);
+    drop(app.dispatch(friend_result(skip).await));
+    assert_eq!(app.upcoming(), [track(5)]);
+    assert!(app.friends.unread.contains(&sent("bea", 5)));
+    app.transport = am_audio::Transport::Playing;
+    let ahead = app.apply_engine_event(am_audio::Event::TrackEnded);
+    assert_eq!(app.now.as_ref(), Some(&track(5)));
+    assert_eq!(app.playing_friend(), Some("bea"));
+    // A short song can finish before the next lookup returns.
+    app.transport = am_audio::Transport::Playing;
+    drop(app.apply_engine_event(am_audio::Event::TrackEnded));
+    drop(app.dispatch(friend_result(ahead).await));
+    assert_eq!(app.now.as_ref(), Some(&track(4)));
+    assert_eq!(app.playing_friend(), Some("cam"));
+    assert!(app.upcoming().is_empty());
+    app.transport = am_audio::Transport::Playing;
+    drop(app.apply_engine_event(am_audio::Event::TrackEnded));
+    assert_eq!(app.transport, am_audio::Transport::Ended);
+    // The identical recording from the library has no attribution.
+    drop(app.play_tracks(vec![track(4)], 0));
+    assert_eq!(app.playing_friend(), None);
+    app.services.engine.shutdown();
+}
+
+async fn friend_result(task: Task<Message>) -> Message {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    task.spawn(tx);
+    while let Some(message) = rx.recv().await {
+        if matches!(message, Message::Friends(_)) {
+            return message;
+        }
+    }
+    panic!("no Friends match");
+}
+
+#[tokio::test]
+async fn a_late_friend_match_cannot_restart_or_replace_the_listeners_music() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = App::new(services().await);
+    app.screen = Screen::Friends;
+    app.repeat = crate::Repeat::All;
+    app.friends = group(dir.path());
+    app.friends.merge(
+        vec![writer("bea", vec![share(1)]), writer("cam", vec![share(4)])],
+        false,
+    );
+    app.friends.page(Page::Thread(sent("bea", 1)));
+    app.library.tracks = vec![track(1), track(4)];
+    app.friends.tracks = vec![track(1)];
+    let next = app.dispatch(msg(Action::Listen(true)));
+    assert_eq!(app.following_index(), None);
+    app.transport = am_audio::Transport::Playing;
+    drop(app.apply_engine_event(am_audio::Event::TrackEnded));
+    drop(app.dispatch(Message::Pause));
+    drop(app.dispatch(friend_result(next).await));
+    assert_eq!(app.now.as_ref(), Some(&track(1)));
+    assert_eq!(app.upcoming(), [track(4)]);
+    let next = app.dispatch(msg(Action::Listen(true)));
+    drop(app.play_tracks(vec![track(1)], 0));
+    drop(app.dispatch(friend_result(next).await));
+    assert_eq!(app.playing_friend(), None);
+    assert!(app.upcoming().is_empty());
+    assert_eq!(app.following_index(), Some(0));
+    app.services.engine.shutdown();
 }
 
 #[tokio::test]
@@ -379,6 +588,12 @@ pub(crate) fn sample(dir: &Path, name: &str) -> Friends {
             f.status = "Partial sync".into();
         }
         "thread" => f.page(Page::Thread(sent("bea", 1))),
+        "suggestions" => {
+            f.page(Page::Settings);
+            f.handle = "@ot".into();
+            example_follows(&mut f);
+        }
+        "one-new" => f.mark(&sent("cam", 2)),
         "settings" => f.page(Page::Settings),
         "join" => {
             f.prefs.owner = None;
@@ -429,4 +644,113 @@ pub(crate) fn sample(dir: &Path, name: &str) -> Friends {
         _ => {}
     }
     f
+}
+
+#[test]
+fn hearts_are_private_per_writer_updates_and_leave_comments_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = sample(dir.path(), "thread");
+    let root = sent("bea", 1);
+    let comments = f.comments.clone();
+    f.reply = "Still writing".into();
+    f.parent = Some(sent("cam", 4));
+    drop(f.toggle_heart(root.clone()));
+    let entry = f.pending_heart.clone().unwrap();
+    assert!(f.sending_heart(&root));
+    assert!(!f.hearted(&root));
+    f.done(Op::Heart, Err("offline".into()), true);
+    assert!(!f.error.is_empty() && !f.sending_heart(&root) && !f.hearted(&root));
+    let ok = Response {
+        account: Some(person("alex")),
+        owner: Some("alex".into()),
+        ..Default::default()
+    };
+    drop(f.toggle_heart(root.clone()));
+    assert_eq!(f.pending_heart.as_ref().unwrap().id, entry.id);
+    f.done(Op::Heart, Ok(ok.clone()), true);
+    assert!(f.hearted(&root));
+    assert_eq!(f.reply, "Still writing");
+    assert_eq!(f.parent, Some(sent("cam", 4)));
+    let row = Row {
+        key: hearts::key(&root),
+        payload: serde_json::to_string(&entry.post).unwrap(),
+    };
+    let mut wrong = row.clone();
+    wrong.key = key(331);
+    assert!(Entry::read("cam", wrong).is_none());
+    let mut invalid = entry.post.clone();
+    invalid.note = "Also a reply".into();
+    assert!(Entry::read(
+        "cam",
+        Row {
+            key: row.key.clone(),
+            payload: serde_json::to_string(&invalid).unwrap()
+        }
+    )
+    .is_none());
+    f.page(Page::Inbox);
+    f.merge(
+        vec![
+            writer("bea", vec![share(1), reply(5, Some(sent("cam", 4)))]),
+            writer("alex", vec![row.clone()]),
+            writer("cam", vec![reply(4, None), row]),
+        ],
+        true,
+    );
+    assert_eq!(f.heart_writers(&root).collect::<Vec<_>>(), ["alex", "cam"]);
+    assert_eq!(f.comments, comments);
+    assert!(f.unread.contains(&root));
+    f.mark(&root);
+    drop(f.toggle_heart(root.clone()));
+    assert_eq!(f.pending_heart.as_ref().unwrap().id, entry.id);
+    f.done(Op::Heart, Ok(ok), true);
+    assert!(!f.hearted(&root));
+    assert_eq!(f.heart_writers(&root).collect::<Vec<_>>(), ["cam"]);
+    assert_eq!(f.page, Page::Inbox);
+    assert!(!f.unread.contains(&root));
+    assert_eq!(f.comments, comments);
+    f.forget_space();
+    assert_eq!(f.heart_writers(&root).count(), 0);
+}
+
+fn example_follows(f: &mut Friends) {
+    let page = serde_json::from_value(json!({
+        "subject":{"did":"alex"},
+        "follows":[
+            {"did":"bea","handle":"other.bsky.social"},
+            {"did":"alex","handle":"ot.example.org"},
+            {"did":"new","handle":"otter.example.org","displayName":"River Otter"},
+            {"did":"two","handle":"jazz.example.org","displayName":"Otis"},
+            {"did":"old","handle":"handle.invalid","displayName":"Otto"}
+        ],
+        "cursor":"second"
+    }))
+    .unwrap();
+    f.follows.loading = true;
+    assert!(f.follows.received("alex", Ok(page)));
+}
+
+#[test]
+fn invite_suggestions_use_the_hosts_follows_across_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = sample(dir.path(), "suggestions");
+    f.handle = "@OT".into();
+    assert_eq!(
+        f.suggestions()
+            .iter()
+            .map(|p| p.did.as_str())
+            .collect::<Vec<_>>(),
+        ["new", "two"]
+    );
+    let second = serde_json::from_value(json!({"subject":{"did":"alex"},
+        "follows":[{"did":"third","handle":"otto.example.org"}]}))
+    .unwrap();
+    f.follows.loading = true;
+    assert!(!f.follows.received("alex", Ok(second)));
+    assert_eq!(f.suggestions().len(), 3);
+    f.handle = "@otter.example.org".into();
+    assert!(f.suggestions().is_empty() && f.busy.is_none());
+    f.forget_space();
+    f.handle = "ot".into();
+    assert!(f.suggestions().is_empty());
 }

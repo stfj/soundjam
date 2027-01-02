@@ -193,6 +193,7 @@ impl App {
             return Task::none();
         }
         self.skipped = 0;
+        self.friends.end_playback();
         // A normal playlist or album replaces the station continuation.
         self.station = None;
         self.queue_source = None;
@@ -482,6 +483,7 @@ impl App {
     /// would have continued it goes too; with autoplay, similar songs are
     /// looked for again when the song ends.
     pub(crate) fn clear_upcoming(&mut self) -> bool {
+        self.friends.cancel_continuation();
         if self.upcoming().is_empty() {
             return false;
         }
@@ -546,6 +548,10 @@ impl App {
     /// Place in the queue of the next track, if there is one.
     pub(crate) fn following_index(&self) -> Option<usize> {
         let len = self.queue.len();
+        // Do not preload the opener while the next share is being matched.
+        if self.friend_song_pending() || (len == 1 && self.playing_shared_song()) {
+            return None;
+        }
         let next = following(self.queue_index, len, self.repeat)?;
         if next != 0 || !self.shuffled_repeat() {
             return Some(next);

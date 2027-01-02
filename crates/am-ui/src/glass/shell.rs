@@ -191,7 +191,7 @@ fn entries<'a>(ctx: &mut Context, app: &'a App, open: &HashSet<String>) -> Vec<E
         Entry::item(Icon::Window, tr("Local Songs"), Screen::LocalSongs),
         header(SidebarSection::Social),
         Entry::item(Icon::MusicLibrary, "Music Blogs", Screen::ManualPlay),
-        Entry::item(Icon::Mail, &app.friends.inbox_label(), Screen::Friends),
+        Entry::item(Icon::Mail, "Friends", Screen::Friends),
         Entry::item(Icon::Bell, &app.following.label(), Screen::Following),
         header(SidebarSection::Downloads),
         Entry::item(Icon::Download, tr("Downloaded"), Screen::Downloaded),
@@ -652,8 +652,17 @@ impl GlassApp {
                     let id = ui.make_id(("sidebar-item", index));
                     let response = ui.interact(id, row, Sense::Press);
                     ui.focusable(id);
+                    let unread = if *screen == Screen::Friends {
+                        app.friends.unread.len()
+                    } else {
+                        0
+                    };
                     if let Some(node) = ui.access(id, Role::Button, row) {
-                        node.label(title.as_str());
+                        if unread > 0 {
+                            node.label(format!("{title}, {unread} new"));
+                        } else {
+                            node.label(title.as_str());
+                        }
                     }
                     if row.intersects(&ui.clip) {
                         let selected = selected(app, screen);
@@ -708,14 +717,19 @@ impl GlassApp {
                             ui.painter()
                                 .icon(vec2(left + 18.0, row.center().y), 16.0, *icon, tint);
                         }
+                        let badge = super::social::unread_badge(
+                            ui,
+                            vec2(row.max.x - 8.0, row.center().y),
+                            unread,
+                        );
                         if golden {
-                            let end = row.max.x - 4.0;
+                            let end = row.max.x - 4.0 - badge;
                             golden::name(ui, row, left, title, end, selected, label);
                         } else {
                             widgets::text(
                                 ui,
                                 vec2(left + 36.0, row.center().y - 9.0),
-                                &widgets::fitted(title, row.max.x - left - 44.0, 14.0),
+                                &widgets::fitted(title, row.max.x - left - 44.0 - badge, 14.0),
                                 14.0,
                                 if selected {
                                     Weight::Semibold
@@ -738,7 +752,7 @@ impl GlassApp {
                             Screen::SmartPlaylist(Some(id)) => self.play_open_smart_list(app, *id),
                             _ => {}
                         }
-                    } else if response.clicked && *screen != app.screen {
+                    } else if response.clicked && (*screen != app.screen || unread > 0) {
                         // A playlist has to be loaded, not only shown.
                         self.send(match screen {
                             Screen::Playlist(id) => Message::OpenPlaylist(id.clone()),

@@ -906,6 +906,12 @@ pub enum Message {
     },
     /// The album of an Apple song whose links are not known yet.
     OpenTrackAlbum(String),
+    /// A named credit from a share without catalog identifiers.
+    FindCredit {
+        artist: String,
+        album: Option<String>,
+    },
+    SearchMusic(String),
     AlbumNotFound(Option<String>),
     NewPlaylist(NewPlaylistMessage),
     SmartPlaylist(smart_playlists::Change),
@@ -2725,7 +2731,12 @@ impl App {
             }
             Message::OpenSettings(page, target) => return self.open_settings(Some(page), target),
             Message::ResetSettings(page) => return self.reset_settings(page),
-            Message::Navigate(screen) => return self.navigate(screen),
+            Message::Navigate(screen) => {
+                if screen == Screen::Friends {
+                    self.friends.open_unread();
+                }
+                return self.navigate(screen);
+            }
             Message::Discovery(action) => return self.discovery_update(*action),
             Message::Friends(action) => return self.update_friends(*action),
             Message::Following(action) => return self.update_following(action),
@@ -3466,7 +3477,22 @@ impl App {
                 // The names stay usable through their local fallbacks.
                 Err(error) => tracing::warn!(%error, "links of the song unavailable"),
             },
+            Message::SearchMusic(query) => {
+                self.search = query;
+                return Task::batch([
+                    self.navigate(Screen::Search),
+                    Task::done(Message::SearchSubmitted),
+                ]);
+            }
+            Message::FindCredit { artist, album } => return self.find_credit(artist, album),
             Message::OpenTrackArtist { id, name } => {
+                if let Some((id, name)) = self.track_links.get(&id).and_then(|l| l.artists.first())
+                {
+                    return Task::done(Message::OpenArtistPage {
+                        id: id.clone(),
+                        name: name.clone(),
+                    });
+                }
                 if am_catalog::is_local(&id) {
                     return Task::done(Message::OpenArtist(name));
                 }
@@ -3475,7 +3501,10 @@ impl App {
                     async move { catalog.song_links(&id).await.ok() },
                     move |links| match links.and_then(|l| l.artists.into_iter().next()) {
                         Some((id, name)) => Message::OpenArtistPage { id, name },
-                        None => Message::OpenArtist(name.clone()),
+                        None => Message::FindCredit {
+                            artist: name,
+                            album: None,
+                        },
                     },
                 );
             }
@@ -3769,6 +3798,7 @@ impl App {
                     return self.play(*track);
                 }
                 self.station = None;
+                self.friends.end_playback();
                 return self.play(*track);
             }
             Message::PlayFound { tracks, start } => return self.play_found(tracks, start),
@@ -4024,6 +4054,7 @@ impl App {
                 }
             }
             Message::Pause => {
+                self.friends.cancel_wait();
                 self.cancel_restore();
                 if !self.stop_loading() {
                     self.handoffs.pause_pending = true;
@@ -4033,6 +4064,13 @@ impl App {
             Message::Next => {
                 self.cancel_restore();
                 self.skipped = 0;
+                if self.friend_song_pending() {
+                    self.listening_time.skip();
+                    self.loading.leave();
+                    self.services.engine.silence();
+                    self.wait_for_friend_song();
+                    return Task::none();
+                }
                 let request = if self.should_refill_station() {
                     self.refill_station()
                 } else {
@@ -5157,6 +5195,10 @@ impl App {
                         }
                         None => return end,
                     },
+                    _ if self.friend_song_pending() => {
+                        self.wait_for_friend_song();
+                        return end;
+                    }
                     _ if self.should_refill_station() => {
                         return Task::batch([end, self.refill_station()]);
                     }
@@ -5207,6 +5249,11 @@ impl App {
                 self.skipped += 1;
                 return self.refill_station();
             }
+            if self.friend_song_pending() {
+                self.skipped += 1;
+                self.wait_for_friend_song();
+                return Task::none();
+            }
         } else {
             self.error = Some(fill(
                 "Playback stopped: too many songs in a row cannot be played. {0}: {1}",
@@ -5234,6 +5281,7 @@ impl App {
 
     /// Stops the engine and leaves the queue where it is.
     fn stop_playback(&mut self) {
+        self.friends.cancel_wait();
         self.queue_history.clear();
         self.listening_time.finish(false);
         self.lastfm.new_song();
@@ -5276,6 +5324,7 @@ impl App {
 
     /// Makes `track` the current one, with its picture and its words.
     fn show_song(&mut self, track: &Track) -> Task<Message> {
+        self.friends.cancel_wait();
         self.queue_history.clear();
         self.listening_time.finish(false);
         self.lastfm.new_song();
@@ -5290,7 +5339,7 @@ impl App {
         self.lyrics.clear();
         self.lyrics_missing = false;
         let lyrics = self.update(Message::LoadLyrics(track.id.0.clone()));
-        Task::batch([art, lyrics])
+        Task::batch([art, lyrics, self.prepare_friend_song()])
     }
 
     fn play_inner(&mut self, track: Track) -> Task<Message> {

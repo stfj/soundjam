@@ -827,6 +827,7 @@ impl GlassApp {
             .and_then(player::motion_key)
             .and_then(|key| self.motion_cover(ui.ctx, &key, 48.0));
         widgets::cover(ui, art, moving.or(still), 9.0, app.dark);
+        self.player_friend(ui, app, art);
         let art_resp = ui.interact(ui.make_id("mini-strip-art"), art, Sense::Click);
         if art_resp.double_clicked {
             self.mini_player.config.layout = MiniLayout::Card;
@@ -996,6 +997,7 @@ impl GlassApp {
             Color::black(0.36),
         );
         widgets::cover(ui, art, moving.or(still), 14.0, app.dark);
+        self.player_friend(ui, app, art);
         let art_resp = ui.interact(ui.make_id("mini-art"), art, Sense::Drag);
         if art_resp.double_clicked {
             self.mini_player.config.layout = MiniLayout::Strip;
@@ -1768,7 +1770,6 @@ impl GlassApp {
                         let text_x = art.max.x + 10.0;
                         let text_w = (row_rect.max.x - text_x - 8.0).max(24.0);
                         let title = widgets::fitted(&track.title, text_w, 12.5);
-                        let artist = widgets::fitted(&track.artist, text_w, 11.5);
                         widgets::text(
                             ui,
                             vec2(text_x, row_rect.min.y + 9.0),
@@ -1777,15 +1778,12 @@ impl GlassApp {
                             Weight::Medium,
                             ink.alpha(0.95 * alpha),
                         );
-                        widgets::text(
-                            ui,
-                            vec2(text_x, row_rect.min.y + 26.0),
-                            &artist,
-                            11.5,
-                            Weight::Regular,
-                            ink.alpha(0.58 * alpha),
-                        );
-                        if resp.clicked {
+                        let area = rect(text_x, row_rect.min.y + 26., text_w, 17.);
+                        if self.song_credits(ui, id, area, track, 11.5, ink.alpha(0.65 * alpha)) {
+                            if let Some(saved) = self.mini_player.exit(ui.ctx, self.window) {
+                                self.send(Message::SetMiniPlayer(saved));
+                            }
+                        } else if resp.clicked {
                             self.send(Message::PlayQueued(app.queue_index + 1 + place));
                         }
                     }
