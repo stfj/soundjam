@@ -380,6 +380,27 @@ pub(crate) fn sample(dir: &Path, name: &str) -> Friends {
         }
         "thread" => f.page(Page::Thread(sent("bea", 1))),
         "settings" => f.page(Page::Settings),
+        "join" => {
+            f.prefs.owner = None;
+            f.members.clear();
+            f.page(Page::Settings);
+        }
+        "member" => {
+            f.prefs.account = Some(person("cam"));
+            f.page(Page::Settings);
+        }
+        "remove" => {
+            f.page(Page::Settings);
+            f.remove = Some("bea".into());
+        }
+        "long" => {
+            f.page(Page::Settings);
+            f.members[1].handle =
+                Some("a-very-long-name.at-an-independently-hosted-server.example.org".into());
+            f.sync_problems
+                .insert("bea".into(), bridge::writer_error("offline"));
+            f.status = "Partial sync".into();
+        }
         "added" | "add-error" => {
             f.page(Page::Settings);
             f.handle = "@dee.example.org".into();

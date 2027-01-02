@@ -1,4 +1,5 @@
 //! Private group queue and conversation pages.
+mod group;
 use super::{form, social, GlassApp};
 use crate::{
     friends::{Action as A, Entry, Filter, Friends, Kind, Music, Op, Page, MAX_NOTE},
@@ -76,10 +77,6 @@ fn primary(ui: &mut Ui, title: &str, enabled: bool) -> bool {
         ui.add(Button::new(title).prominent()).clicked()
     })
 }
-fn small(ui: &mut Ui, title: &str) -> bool {
-    ui.add(Button::new(title).small()).clicked()
-}
-
 impl GlassApp {
     fn friends_action(&self, a: A) {
         self.send(Message::Friends(Box::new(a)));
@@ -123,52 +120,42 @@ impl GlassApp {
 
     pub(super) fn draw_friends(&mut self, ui: &mut Ui, app: &App) {
         let f = &app.friends;
-        // The inbox and a conversation are laid out like the other Social
-        // pages. Signing in, the group and a share to send stay forms.
-        let reading = matches!(f.page, Page::Inbox | Page::Thread(_));
-        if mac() && f.connected() && reading {
+        if !mac() {
+            widgets::page_title(ui, "Friends", None, app.dark);
+            body(ui, "Private sharing is available in the macOS build.");
+            return;
+        }
+        // A pending share can lead here before the listener joins a group.
+        if f.page != Page::Compose || (!f.connected() && f.draft.is_some()) {
             let width = social::page_width(ui);
             ui.vertical(width, |ui| {
                 ui.spacing = 0.0;
                 match &f.page {
-                    Page::Thread(id) => self.friend_thread(ui, app, id),
-                    _ => self.friend_inbox(ui, app),
+                    Page::Inbox if f.connected() => self.friend_inbox(ui, app),
+                    Page::Thread(id) if f.connected() => self.friend_thread(ui, app, id),
+                    _ => self.group_settings(ui, f),
                 }
             });
             return;
         }
         let width = ui.available_width().min(super::settings::PAGE);
         ui.vertical(width, |ui| {
-            let label = match f.page {
-                Page::Settings => "Group settings",
-                Page::Compose => "Share with Friends",
-                Page::Thread(_) => "Conversation",
-                Page::Inbox => "Friends",
-            };
-            if f.page != Page::Inbox
-                && f.connected()
+            if f.connected()
                 && ui
                     .add(Button::new("Friends").icon(Icon::ChevronLeft).plain())
                     .clicked()
             {
                 self.friends_action(A::Page(Page::Inbox));
             }
-            widgets::page_title(ui, label, None, app.dark);
-            if !mac() {
-                body(ui, "Private sharing is available in the macOS build.");
-                return;
-            }
+            widgets::page_title(ui, "Share with Friends", None, app.dark);
             if let Some(op) = f.busy {
                 muted(ui, op.label());
-                if op == Op::Login && small(ui, "Cancel") {
-                    self.friends_action(A::CancelLogin);
-                }
             }
             if !f.error.is_empty() {
                 body(ui, &f.error);
                 ui.space(6.);
             }
-            if f.page == Page::Compose && f.draft.is_none() {
+            if f.draft.is_none() {
                 if f.preparing {
                     muted(ui, "Preparing your share…");
                 }
@@ -177,14 +164,7 @@ impl GlassApp {
                 }
                 return;
             }
-            if !f.connected() {
-                self.group_settings(ui, f);
-                return;
-            }
-            match &f.page {
-                Page::Compose => self.friend_compose(ui, f),
-                _ => self.group_settings(ui, f),
-            }
+            self.friend_compose(ui, f);
         });
     }
 
@@ -211,144 +191,6 @@ impl GlassApp {
         }
         if form::link(ui, "Discard share") {
             self.friends_action(A::Discard);
-        }
-    }
-
-    fn group_settings(&mut self, ui: &mut Ui, f: &Friends) {
-        let idle = f.busy.is_none();
-        if let Some(d) = f.draft.as_ref().filter(|_| !f.connected()) {
-            muted(ui, &format!("Ready to share “{}” once connected.", d.title));
-        }
-        let Some(me) = f.account() else {
-            heading(ui, "A listening queue for your group");
-            body(
-                ui,
-                "Send songs, albums and playlists with a note. New music and replies appear here.",
-            );
-            ui.space(10.);
-            self.handle_field(ui, f, "Your Bluesky handle (optional)");
-            muted(ui, "For an independent server, enter your full handle. Leave it blank to use Bluesky’s sign-in page.");
-            let sign_in = if f.handle.trim().is_empty() {
-                "Sign in with Bluesky"
-            } else {
-                "Sign in with this handle"
-            };
-            if primary(ui, sign_in, idle) {
-                self.friends_action(A::Request(Op::Login));
-            }
-            muted(
-                ui,
-                "Sign in through your browser. Soundjam stores the session in macOS Keychain.",
-            );
-            ui.space(16.);
-            heading(ui, "How to share");
-            body(ui, "One friend creates a group and adds the others by Bluesky handle. Everyone else joins with the host’s handle.");
-            muted(ui, "Friends uses a members-only Bluesky Space. Members can see each other’s handles and all posts. The data is not end-to-end encrypted.");
-            return;
-        };
-        body(ui, &format!("Signed in as {}", me.label()));
-        let owner = f.owner() == Some(f.me());
-        if f.owner().is_none() {
-            ui.space(12.);
-            heading(ui, "Join a friend’s group");
-            muted(ui, "Ask the host to add your handle first.");
-            self.handle_field(ui, f, "Host’s Bluesky handle");
-            if primary(ui, "Join Group", idle && !f.handle.trim().is_empty()) {
-                self.friends_action(A::Request(Op::Join));
-            }
-            ui.space(16.);
-            widgets::divider(ui);
-            heading(ui, "Host your own group");
-            muted(
-                ui,
-                "Create a private space or reopen the one you already host.",
-            );
-            if ui.add_enabled(idle, |ui| small(ui, "Create or Open My Group")) {
-                self.friends_action(A::Request(Op::Create));
-            }
-        } else if !f.connected() {
-            if ui.add_enabled(idle, |ui| small(ui, "Retry Sync")) {
-                self.friends_action(A::Request(Op::Sync));
-            }
-        } else {
-            if owner {
-                muted(
-                    ui,
-                    &format!(
-                        "After adding a friend, tell them to join with your handle, {}.",
-                        me.label()
-                    ),
-                );
-                self.handle_field(ui, f, "Friend’s Bluesky handle");
-                if primary(ui, "Add Friend", idle && !f.handle.trim().is_empty()) {
-                    self.friends_action(A::Request(Op::Add));
-                }
-                if let Some(result) = &f.add_result {
-                    let ink = ui.surface.text_color();
-                    let (line, color) = match result {
-                        Ok(line) => (line, ink),
-                        Err(line) => (line, crate::theme::colors::DANGER.lerp(ink, 0.3)),
-                    };
-                    ui.styled_text(
-                        line,
-                        TextStyle::new(14.)
-                            .weight(Weight::Medium)
-                            .wrap(ui.available_width()),
-                        color,
-                    );
-                }
-            }
-            ui.space(10.);
-            heading(ui, &format!("Members  ·  {}", f.members.len()));
-            for m in &f.members {
-                let host = Some(m.did.as_str()) == f.owner();
-                let member = ui.make_id(("member", &m.did));
-                ui.scope_id(member, |ui| {
-                    let role = if host { "  ·  Host" } else { "" };
-                    body(ui, &format!("{}{role}", m.label()));
-                    if let Some(reason) = f.sync_problems.get(&m.did) {
-                        muted(ui, reason);
-                    }
-                    if !owner || host {
-                        return;
-                    }
-                    if f.remove.as_ref() == Some(&m.did) {
-                        let warning =
-                            "Remove this friend’s access? Copies already received may remain.";
-                        muted(ui, warning);
-                        ui.horizontal(|ui| {
-                            if ui.add_enabled(idle, |ui| small(ui, "Remove Friend")) {
-                                self.friends_action(A::Request(Op::Remove));
-                            }
-                            if small(ui, "Cancel") {
-                                self.friends_action(A::Confirm(None));
-                            }
-                        });
-                    } else if form::link(ui, "Remove…") {
-                        self.friends_action(A::Confirm(Some(m.did.clone())));
-                    }
-                });
-            }
-        }
-        ui.space(14.);
-        muted(
-            ui,
-            "Signing out disconnects this Mac. Your posts and membership stay in the group.",
-        );
-        if ui.add_enabled(idle, |ui| form::link(ui, "Sign Out of Bluesky")) {
-            self.friends_action(A::Request(Op::Logout));
-        }
-    }
-
-    fn handle_field(&mut self, ui: &mut Ui, f: &Friends, title: &str) {
-        let mut s = f.handle.clone();
-        let field = ui.add_enabled(
-            !matches!(f.busy, Some(Op::Login | Op::Add | Op::Join)),
-            |ui| form::field(ui, title, &mut s, "name.bsky.social or name.com"),
-        );
-        self.text_editing |= field.focused;
-        if field.changed() {
-            self.friends_action(A::Handle(s));
         }
     }
 
@@ -745,12 +587,7 @@ impl GlassApp {
             let face = rect(area.min.x, area.center().y - 13.0, 26.0, 26.0);
             let name = member.label();
             social::avatar(ui, face, short(&name));
-            let role = match (member.did == f.me(), Some(member.did.as_str()) == f.owner()) {
-                (true, true) => "You · Host",
-                (true, false) => "You",
-                (false, true) => "Host",
-                (false, false) => "",
-            };
+            let role = member_role(f, &member.did);
             let role = ui.layout_text(role, &TextStyle::new(12.0));
             let middle = area.center().y;
             let right = area.max.x - role.size.x;
@@ -779,15 +616,9 @@ impl GlassApp {
         }
     }
 
-    fn friend_thread(&mut self, ui: &mut Ui, app: &App, id: &str) {
-        let f = &app.friends;
+    fn friend_bar(&self, ui: &mut Ui) -> social::Trailing {
         let p = social::palette(ui);
-        let Some(entry) = f.entries.get(id) else {
-            return;
-        };
-        let Some(m) = &entry.post.music else { return };
         let width = ui.available_width();
-        // Back to the inbox at the left; the shares before and after at the right.
         let bar = ui.allocate(vec2(width, 40.0));
         let middle = bar.center().y;
         ui.painter().icon(
@@ -801,12 +632,23 @@ impl GlassApp {
         if social::link_at(ui, back, at, "Friends", social::link_style(), p.soft, false).clicked {
             self.friends_action(A::Page(Page::Inbox));
         }
+        social::Trailing {
+            x: bar.max.x,
+            y: middle,
+            gap: 10.0,
+        }
+    }
+
+    fn friend_thread(&mut self, ui: &mut Ui, app: &App, id: &str) {
+        let f = &app.friends;
+        let p = social::palette(ui);
+        let Some(entry) = f.entries.get(id) else {
+            return;
+        };
+        let Some(m) = &entry.post.music else { return };
+        let width = ui.available_width();
+        let mut trailing = self.friend_bar(ui);
         if let Some(index) = f.threads.iter().position(|thread| thread == id) {
-            let mut trailing = social::Trailing {
-                x: bar.max.x,
-                y: middle,
-                gap: 10.0,
-            };
             let older = f.threads.get(index + 1);
             let newer = index.checked_sub(1).and_then(|newer| f.threads.get(newer));
             let next = ui.add_enabled(older.is_some(), |ui| {
@@ -1138,6 +980,15 @@ impl GlassApp {
         }
     }
 }
+fn member_role(f: &Friends, did: &str) -> &'static str {
+    match (did == f.me(), Some(did) == f.owner()) {
+        (true, true) => "You · Host",
+        (true, false) => "You",
+        (false, true) => "Host",
+        (false, false) => "",
+    }
+}
+
 fn text_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1206,6 +1057,10 @@ async fn friends_preview() {
             "inbox",
             "thread",
             "settings",
+            "join",
+            "member",
+            "long",
+            "remove",
             "added",
             "add-error",
             "compose",
